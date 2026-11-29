@@ -44,14 +44,14 @@
 	<color name="briar_gray_200_new">#E5E7EB</color>
 	<color name="briar_gray_100">#f2f2f2</color>
 
-	<color name="briar_brand_blue">@color/briar_night_700</color>
-	<color name="briar_brand_green">@color/briar_lime_400</color>
+	<color name="briar_brand_blue">#0D5C63</color>
+	<color name="briar_brand_green">#00A896</color>
 
 	<color name="briar_primary">@color/briar_brand_blue</color>
-	<color name="briar_primary_dark">@color/briar_night_950</color>
-	<color name="briar_accent">@color/briar_brand_blue</color>
+	<color name="briar_primary_dark">#081421</color>
+	<color name="briar_accent">@color/briar_brand_green</color>
 
-	<color name="window_background">@color/briar_gray_100</color>
+	<color name="window_background">#F4F8FA</color>
 	<color name="card_background">@color/cardview_light_background</color>
 	<color name="item_background_highlight">@color/briar_gray_200</color>
 	<color name="briar_warning_background">@color/briar_red_500</color>
@@ -101,19 +101,19 @@
 
 
 
-	<color name="md_theme_primary">@color/briar_lime_500</color>
-	<color name="md_theme_onPrimary">@color/briar_lime_950</color>
-	<color name="md_theme_primaryContainer">@color/briar_night_700</color>
+	<color name="md_theme_primary">#00B4D8</color>
+	<color name="md_theme_onPrimary">#00222A</color>
+	<color name="md_theme_primaryContainer">#0D5C63</color>
 	<color name="md_theme_onPrimaryContainer">@android:color/white</color>
-	<color name="md_theme_inversePrimary">#98DA27</color>
-	<color name="md_theme_secondary">@color/briar_night_700</color>
+	<color name="md_theme_inversePrimary">#00E5A3</color>
+	<color name="md_theme_secondary">#0B3954</color>
 	<color name="md_theme_onSecondary">@android:color/white</color>
-	<color name="md_theme_tertiaryContainer">@color/briar_blue_100</color>
-	<color name="md_theme_onTertiaryContainer">@color/briar_blue_600_new</color>
-	<color name="md_theme_tertiary">@color/briar_blue_600_new</color>
+	<color name="md_theme_tertiaryContainer">#D8F3F7</color>
+	<color name="md_theme_onTertiaryContainer">#0D5C63</color>
+	<color name="md_theme_tertiary">#00869E</color>
 	<color name="md_theme_onTertiary">@android:color/white</color>
-	<color name="md_theme_onBackground">#191D12</color>
-	<color name="md_theme_onSurface">#191D12</color>
+	<color name="md_theme_onBackground">#0B192C</color>
+	<color name="md_theme_onSurface">#0B192C</color>
 	<color name="md_theme_surfaceDim">@color/briar_gray_200_new</color>
 	<color name="md_theme_error">@color/briar_red_600</color>
 </resources>

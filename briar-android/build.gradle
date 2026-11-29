@@ -2,6 +2,12 @@ import groovy.xml.XmlParser
 
 apply plugin: 'com.android.application'
 
+def localProps = new Properties()
+def localPropsFile = rootProject.file('local.properties')
+if (localPropsFile.exists()) {
+	localProps.load(new FileInputStream(localPropsFile))
+}
+
 def getStdout = { command, defaultValue ->
 	def stdout = new ByteArrayOutputStream()
 	try {
@@ -27,9 +33,9 @@ android {
 	defaultConfig {
 		minSdkVersion 21
 		targetSdkVersion 37
-		versionCode 10524
-		versionName "1.5.24"
-		applicationId "org.briarproject.briar.android"
+		versionCode 10000
+		versionName "1.0.0"
+		applicationId "org.pulse.mesh"
 		buildConfigField "String", "TorVersion", "\"$tor_version\""
 
 		vectorDrawables.useSupportLibrary = true
@@ -40,6 +46,18 @@ android {
 			"${getStdout(['git', 'log', '-n', '1', '--format=%ct'], now)}000L"
 		testInstrumentationRunner 'org.briarproject.briar.android.BriarTestRunner'
 		testInstrumentationRunnerArguments disableAnalytics: 'true'
+	}
+
+	signingConfigs {
+		release {
+			def sf = localProps.getProperty("pulse.storeFile")
+			if (sf != null && file(sf).exists()) {
+				storeFile file(sf)
+				storePassword localProps.getProperty("pulse.storePassword")
+				keyAlias localProps.getProperty("pulse.keyAlias")
+				keyPassword localProps.getProperty("pulse.keyPassword")
+			}
+		}
 	}
 
 	buildFeatures {
@@ -63,6 +81,9 @@ android {
 			matchingFallbacks = ['debug']
 		}
 		release {
+			if (signingConfigs.release.storeFile != null) {
+				signingConfig signingConfigs.release
+			}
 			//noinspection NotShrinkingResources
 			shrinkResources false
 			minifyEnabled true
@@ -155,6 +176,10 @@ dependencies {
 		exclude module: 'disklrucache' // when there's no disk cache, we can't accidentally use it
 	}
 	implementation 'org.nanohttpd:nanohttpd:2.3.1'
+	implementation 'org.brotli:dec:0.1.2'
+	implementation 'io.airlift:aircompressor:0.27'
+	implementation 'org.whispersystems:curve25519-java:0.5.0'
+	implementation "com.fasterxml.jackson.core:jackson-databind:$jackson_version"
 
 	annotationProcessor "com.google.dagger:dagger-compiler:$dagger_version"
 	annotationProcessor "com.github.bumptech.glide:compiler:$glideVersion"
@@ -176,6 +201,7 @@ dependencies {
 	testImplementation "org.jmock:jmock:$jmock_version"
 	testImplementation "org.jmock:jmock-junit4:$jmock_version"
 	testImplementation "org.jmock:jmock-imposters:$jmock_version"
+	testImplementation "com.squareup.okhttp3:mockwebserver:$mockwebserver_version"
 
 	testAnnotationProcessor "com.google.dagger:dagger-compiler:$dagger_version"
 

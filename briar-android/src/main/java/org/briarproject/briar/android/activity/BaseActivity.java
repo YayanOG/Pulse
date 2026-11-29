@@ -39,14 +39,13 @@ import androidx.fragment.app.FragmentManager;
 
 import static android.os.Build.VERSION.SDK_INT;
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
-import static android.view.WindowManager.LayoutParams.FLAG_SECURE;
 import static androidx.lifecycle.Lifecycle.State.STARTED;
 import static java.util.Collections.emptyList;
 import static java.util.logging.Level.INFO;
 import static java.util.logging.Logger.getLogger;
-import static org.briarproject.briar.android.TestingConstants.PREVENT_SCREENSHOTS;
 import static org.briarproject.briar.android.util.UiUtils.hideSoftKeyboard;
 import static org.briarproject.briar.android.util.UiUtils.showFragment;
+import org.pulse.mesh.security.ScreenshotSecurityManager;
 
 /**
  * Warning: Some activities don't extend {@link BaseActivity}.
@@ -94,12 +93,8 @@ public abstract class BaseActivity extends AppCompatActivity
 			LOG.info("Creating " + getClass().getSimpleName());
 		}
 
-		// WARNING: When removing this or making it possible to turn it off,
-		//          we need a solution for the app lock feature.
-		//          When the app is locked by a timeout and FLAG_SECURE is not
-		//          set, the app content becomes visible briefly before the
-		//          unlock screen is shown.
-		if (PREVENT_SCREENSHOTS) getWindow().addFlags(FLAG_SECURE);
+		// Apply configurable FLAG_SECURE state (disabled by default in Pulse)
+		ScreenshotSecurityManager.applyToActivity(this);
 
 		if (SDK_INT >= 31) getWindow().setHideOverlayWindows(true);
 

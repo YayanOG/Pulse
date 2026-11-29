@@ -9,13 +9,12 @@ import android.view.View.OnClickListener;
 
 import org.briarproject.briar.R;
 import org.briarproject.briar.android.Localizer;
+import org.pulse.mesh.security.ScreenshotSecurityManager;
 
 import androidx.appcompat.app.AppCompatActivity;
 
 import static android.content.Intent.ACTION_VIEW;
 import static android.os.Build.VERSION.SDK_INT;
-import static android.view.WindowManager.LayoutParams.FLAG_SECURE;
-import static org.briarproject.briar.android.TestingConstants.PREVENT_SCREENSHOTS;
 
 public class ExpiredActivity extends AppCompatActivity
 		implements OnClickListener {
@@ -24,7 +23,7 @@ public class ExpiredActivity extends AppCompatActivity
 	public void onCreate(Bundle state) {
 		super.onCreate(state);
 
-		if (PREVENT_SCREENSHOTS) getWindow().addFlags(FLAG_SECURE);
+		ScreenshotSecurityManager.applyToActivity(this);
 
 		if (SDK_INT >= 31) getWindow().setHideOverlayWindows(true);
 

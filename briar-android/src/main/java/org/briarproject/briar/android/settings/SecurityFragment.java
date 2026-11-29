@@ -7,6 +7,7 @@ import android.view.View;
 import org.briarproject.briar.R;
 import org.briarproject.nullsafety.MethodsNotNullByDefault;
 import org.briarproject.nullsafety.ParametersNotNullByDefault;
+import org.pulse.mesh.security.ScreenshotSecurityManager;
 
 import javax.inject.Inject;
 
@@ -33,8 +34,11 @@ public class SecurityFragment extends PreferenceFragmentCompat {
 
 	@Inject
 	ViewModelProvider.Factory viewModelFactory;
+	@Inject
+	ScreenshotSecurityManager screenshotSecurityManager;
 
 	private SettingsViewModel viewModel;
+	private SwitchPreferenceCompat blockScreenshots;
 	private SwitchPreferenceCompat screenLock;
 	private ListPreference screenLockTimeout;
 
@@ -50,6 +54,17 @@ public class SecurityFragment extends PreferenceFragmentCompat {
 	public void onCreatePreferences(Bundle bundle, String s) {
 		addPreferencesFromResource(R.xml.settings_security);
 		getPreferenceManager().setPreferenceDataStore(viewModel.settingsStore);
+
+		blockScreenshots = requireNonNull(
+				findPreference(ScreenshotSecurityManager.PREF_BLOCK_SCREENSHOTS));
+		blockScreenshots.setChecked(
+				screenshotSecurityManager.isBlockScreenshotsEnabled());
+		blockScreenshots.setOnPreferenceChangeListener((preference, newValue) -> {
+			if (newValue instanceof Boolean) {
+				screenshotSecurityManager.setBlockScreenshots((Boolean) newValue);
+			}
+			return true;
+		});
 
 		screenLock = findPreference(PREF_SCREEN_LOCK);
 		screenLockTimeout =

@@ -62,6 +62,9 @@ import org.briarproject.briar.api.android.NetworkUsageMetrics;
 import org.briarproject.briar.api.android.ScreenFilterMonitor;
 import org.briarproject.briar.api.test.TestAvatarCreator;
 import org.briarproject.nullsafety.NotNullByDefault;
+import org.pulse.mesh.PulseMeshModule;
+import org.pulse.mesh.net.PulseMeshCoordinator;
+import org.pulse.mesh.security.ScreenshotSecurityManager;
 
 import java.io.File;
 import java.security.GeneralSecurityException;
@@ -109,6 +112,7 @@ import static org.briarproject.briar.android.TestingConstants.IS_DEBUG_BUILD;
 		HotspotModule.class,
 		TransferDataModule.class,
 		MailboxModule.class,
+		PulseMeshModule.class,
 })
 public class AppModule {
 
@@ -125,6 +129,10 @@ public class AppModule {
 		LockManager lockManager;
 		@Inject
 		RecentEmoji recentEmoji;
+		@Inject
+		PulseMeshCoordinator pulseMeshCoordinator;
+		@Inject
+		ScreenshotSecurityManager screenshotSecurityManager;
 	}
 
 	private final Application application;

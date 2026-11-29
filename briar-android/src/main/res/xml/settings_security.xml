@@ -4,6 +4,15 @@
 	xmlns:tools="http://schemas.android.com/tools">
 
 	<SwitchPreferenceCompat
+		android:defaultValue="false"
+		android:key="pref_key_block_screenshots"
+		android:persistent="false"
+		android:summary="@string/pref_block_screenshots_summary"
+		android:title="@string/pref_block_screenshots_title"
+		app:iconSpaceReserved="false"
+		app:singleLineTitle="false" />
+
+	<SwitchPreferenceCompat
 		android:enabled="false"
 		android:key="pref_key_lock"
 		android:persistent="false"

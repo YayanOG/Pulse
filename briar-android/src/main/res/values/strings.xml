@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
 
-	<string name="app_name" translatable="false">Briar</string>
-	<string name="app_package" translatable="false">org.briarproject.briar.android</string>
+	<string name="app_name" translatable="false">Pulse</string>
+	<string name="app_package" translatable="false">org.pulse.mesh</string>
 
 	<!-- Setup -->
-	<string name="setup_title">Welcome to Briar</string>
+	<string name="setup_title">Welcome to Pulse</string>
 	<string name="setup_name_explanation">Your nickname will be shown next to any content you post. You can\'t change it after creating your account.</string>
 	<string name="setup_next">Next</string>
 	<string name="setup_password_intro">Choose a Password</string>
-	<string name="setup_password_explanation">Your Briar account is stored encrypted on your device, not in the cloud. If you forget your password or uninstall Briar, there\'s no way to recover your account.\n\nChoose a long password that\'s hard to guess, such as four random words, or ten random letters, numbers and symbols.</string>
-	<string name="dnkm_doze_intro">To receive messages, Briar needs to stay connected in the background.</string>
-	<string name="dnkm_doze_explanation">To receive messages, Briar needs to stay connected in the background. Please disable battery optimizations so Briar can stay connected.</string>
+	<string name="setup_password_explanation">Your Pulse account is stored encrypted on your device, not in the cloud. If you forget your password or uninstall Pulse, there\'s no way to recover your account.\n\nChoose a long password that\'s hard to guess, such as four random words, or ten random letters, numbers and symbols.</string>
+	<string name="dnkm_doze_intro">To receive messages, Pulse needs to stay connected in the background.</string>
+	<string name="dnkm_doze_explanation">To receive messages, Pulse needs to stay connected in the background. Please disable battery optimizations so Pulse can stay connected.</string>
 	<string name="choose_nickname">Choose your nickname</string>
 	<string name="choose_password">Choose your password</string>
 	<string name="confirm_password">Confirm your password</string>
@@ -43,7 +43,7 @@
 	<string name="try_again">Wrong password, try again</string>
 	<string name="dialog_title_cannot_check_password">Cannot Check Password</string>
 	<string name="dialog_message_cannot_check_password">Briar cannot check your password. Please try rebooting your device to solve this problem.</string>
-	<string name="sign_in_title">Sign into Briar</string>
+	<string name="sign_in_title">Sign into Pulse</string>
 	<string name="sign_in_button">Sign In</string>
 	<string name="forgotten_password">Forgot your password?</string>
 	<string name="dialog_title_lost_password">Lost Password</string>
@@ -80,7 +80,7 @@
 	<string name="lock_button">Lock App</string>
 	<string name="settings_button">Settings</string>
 	<string name="sign_out_button">Sign Out</string>
-	<string name="transports_onboarding_text">Tap here to control how Briar connects to your contacts.</string>
+	<string name="transports_onboarding_text">Tap here to control how Pulse connects to your contacts.</string>
 
 	<!-- Transports: Tor -->
 	<string name="transport_tor">Internet</string>
@@ -119,8 +119,8 @@
 	<string name="reminder_notification_text">Tap to sign back in.</string>
 	<string name="reminder_notification_channel_title">Briar Sign-in Reminder</string>
 	<string name="reminder_notification_dismiss">Dismiss</string>
-	<string name="ongoing_notification_title">Signed into Briar</string>
-	<string name="ongoing_notification_text">Touch to open Briar.</string>
+	<string name="ongoing_notification_title">Signed into Pulse</string>
+	<string name="ongoing_notification_text">Tap to open Pulse.</string>
 	<plurals name="private_message_notification_text">
 		<item quantity="one">New private message.</item>
 		<item quantity="other">%d new private messages.</item>
@@ -814,11 +814,11 @@
 	<string name="show_qr_code_fullscreen">Show QR code fullscreen</string>
 
 	<!-- App Locking -->
-	<string name="lock_unlock">Unlock Briar</string>
-	<string name="lock_unlock_verbose">Enter your device PIN, pattern or password to unlock Briar</string>
+	<string name="lock_unlock">Unlock Pulse</string>
+	<string name="lock_unlock_verbose">Enter your device PIN, pattern or password to unlock Pulse</string>
 	<string name="lock_unlock_fingerprint_description">Touch your fingerprint sensor with the registered finger to continue</string>
 	<string name="lock_unlock_password">Use Password</string>
-	<string name="lock_is_locked">Briar is locked</string>
+	<string name="lock_is_locked">Pulse is locked</string>
 	<string name="lock_tap_to_unlock">Tap to unlock</string>
 
 	<!-- Connections Screen -->
@@ -939,5 +939,50 @@
 	<string name="screenshot_message_2">Hi Alice! Thanks for telling me about Briar!</string>
 	<!-- This is a message to be used in screenshots. -->
 	<string name="screenshot_message_3">No problem, hope you like it 😀</string>
+
+	<!-- Pulse Identity, Security & Navigation -->
+	<string name="pulse_about_header">Pulse Mesh (org.pulse.mesh)</string>
+	<string name="pulse_version_info">Pulse v%1$s (%2$s)</string>
+	<string name="pulse_about_credits">Pulse is an open-source fork based on the Briar Project codebase and the Bramble P2P protocol.\n\nLicense: GNU General Public License v3 (GPLv3).\nFully compatible with classic Briar messaging, private groups, forums, and blogs.</string>
+	<string name="pref_block_screenshots_title">Block screenshots and screen recording</string>
+	<string name="pref_block_screenshots_summary">Apply FLAG_SECURE dynamically to hide Pulse content from screenshots and recent apps</string>
+
+	<string name="nav_pulse_browser">Pulse Net / Browser</string>
+	<string name="nav_community_server">Community Server</string>
+
+	<!-- Pulse Mesh Browser & Live Monitor -->
+	<string name="pulse_browser_title">Pulse Net / Browser</string>
+	<string name="pulse_url_hint">Search or URL (https://…)</string>
+	<string name="pulse_go">Go</string>
+	<string name="pulse_shield_blocked">Blocked: %d</string>
+	<string name="pulse_mode_standard">Standard</string>
+	<string name="pulse_mode_mesh_saver">Mesh Saver</string>
+	<string name="pulse_mode_pure_reader">Pure Reader</string>
+	<string name="pulse_monitor_nodes">Nodes: %1$d Phone · %2$d Base</string>
+	<string name="pulse_monitor_link_none">Offline (DTN Queue)</string>
+	<string name="pulse_monitor_link_bt">Bluetooth RAID</string>
+	<string name="pulse_monitor_link_wifi">Wi-Fi Direct Turbo</string>
+	<string name="pulse_monitor_speed">RAID: %s</string>
+	<string name="pulse_share_internet">Share Internet</string>
+	<string name="pulse_open_base_station">Base Station</string>
+	<string name="pulse_dtn_queued">Offline: Request encrypted and queued in DTN Data Mule</string>
+	<string name="pulse_dtn_pending">DTN Queue: %d pending</string>
+	<string name="pulse_video_badge">Codec: %1$s · %2$s · Opus %3$d kbps</string>
+	<string name="pulse_video_play">Play Adaptive Video</string>
+
+	<!-- Pulse Community Server (Base Station) -->
+	<string name="community_server_title">Community Server (Base Station)</string>
+	<string name="community_server_subtitle">Volunteer internet gateway with 75%-85% RAID priority and local chunk cache</string>
+	<string name="community_server_toggle">Enable Base Station Mode</string>
+	<string name="community_server_status_active">ACTIVE · NODE_TYPE_COMMUNITY_GATEWAY</string>
+	<string name="community_server_status_inactive">INACTIVE · Standard Mesh Node</string>
+	<string name="community_server_stats">Clients served: %1$d · Daily shared: %2$s · Cache hits: %3$d (%4$s)</string>
+	<string name="community_server_speed_label">Max Shared Speed: %d Mbps</string>
+	<string name="community_server_daily_limit_label">Daily Data Limit: %d GB</string>
+	<string name="community_server_battery_label">Auto-off Min Battery: %d%%</string>
+	<string name="community_server_cache_label">Local Store Cache Size: %d GB</string>
+	<string name="community_server_cache_usage">Cache used: %1$s / %2$s</string>
+	<string name="community_server_clear_cache">Clear Local Cache</string>
+	<string name="community_server_firewall_status">LAN Isolation Firewall ACTIVE: 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 &amp; link-local blocked (%d blocked)</string>
 
 </resources>

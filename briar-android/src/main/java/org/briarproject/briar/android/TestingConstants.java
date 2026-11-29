@@ -13,12 +13,10 @@ public interface TestingConstants {
 	boolean IS_DEBUG_BUILD = BuildConfig.DEBUG;
 
 	/**
-	 * Whether to prevent screenshots from being taken. Setting this to true
-	 * prevents Recent Apps from storing screenshots of private information.
-	 * Unfortunately this also prevents the user from taking screenshots
-	 * intentionally.
+	 * Screenshots are controlled dynamically by {@link org.pulse.mesh.security.ScreenshotSecurityManager}
+	 * and default to false in Pulse.
 	 */
-	boolean PREVENT_SCREENSHOTS = !IS_DEBUG_BUILD;
+	boolean PREVENT_SCREENSHOTS = false;
 
 	/**
 	 * Debug builds expire after 90 days.

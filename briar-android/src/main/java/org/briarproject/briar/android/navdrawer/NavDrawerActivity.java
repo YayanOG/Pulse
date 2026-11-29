@@ -40,6 +40,8 @@ import org.briarproject.briar.android.privategroup.list.GroupListFragment;
 import org.briarproject.briar.android.settings.SettingsActivity;
 import org.briarproject.nullsafety.MethodsNotNullByDefault;
 import org.briarproject.nullsafety.ParametersNotNullByDefault;
+import org.pulse.mesh.browser.PulseBrowserFragment;
+import org.pulse.mesh.community.CommunityServerFragment;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -316,11 +318,20 @@ public class NavDrawerActivity extends BriarActivity implements
 			startFragment(ForumListFragment.newInstance());
 		} else if (fragmentId == R.id.nav_btn_blogs) {
 			startFragment(FeedFragment.newInstance());
+		} else if (fragmentId == R.id.nav_btn_pulse_browser) {
+			startFragment(PulseBrowserFragment.newInstance());
+		} else if (fragmentId == R.id.nav_btn_community_server) {
+			startFragment(CommunityServerFragment.newInstance());
 		} else if (fragmentId == R.id.nav_btn_settings) {
 			startActivity(new Intent(this, SettingsActivity.class));
 		} else if (fragmentId == R.id.nav_btn_signout) {
 			signOut();
 		}
+	}
+
+	public void openCommunityServer() {
+		startFragment(CommunityServerFragment.newInstance(),
+				R.id.nav_btn_community_server);
 	}
 
 	@Override

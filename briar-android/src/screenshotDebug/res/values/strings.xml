@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-	<string name="app_name" translatable="false">Briar</string>
-	<string name="app_package" translatable="false">org.briarproject.briar.android.screenshot.debug</string>
+	<string name="app_name" translatable="false">Pulse</string>
+	<string name="app_package" translatable="false">org.pulse.mesh.screenshot.debug</string>
 </resources>

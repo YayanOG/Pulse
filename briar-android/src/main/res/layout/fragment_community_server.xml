@@ -1,0 +1,189 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+	xmlns:app="http://schemas.android.com/apk/res-auto"
+	android:layout_width="match_parent"
+	android:layout_height="match_parent"
+	android:background="@color/window_background"
+	android:fillViewport="true">
+
+	<LinearLayout
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:orientation="vertical"
+		android:padding="16dp">
+
+		<com.google.android.material.card.MaterialCardView
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			app:cardBackgroundColor="@color/card_background"
+			app:cardCornerRadius="12dp"
+			app:cardElevation="2dp">
+
+			<LinearLayout
+				android:layout_width="match_parent"
+				android:layout_height="wrap_content"
+				android:orientation="vertical"
+				android:padding="16dp">
+
+				<TextView
+					android:layout_width="match_parent"
+					android:layout_height="wrap_content"
+					android:text="@string/community_server_title"
+					android:textAppearance="@style/TextAppearance.MaterialComponents.Headline6"
+					android:textStyle="bold" />
+
+				<TextView
+					android:layout_width="match_parent"
+					android:layout_height="wrap_content"
+					android:layout_marginTop="4dp"
+					android:text="@string/community_server_subtitle"
+					android:textAppearance="@style/TextAppearance.MaterialComponents.Body2" />
+
+				<com.google.android.material.switchmaterial.SwitchMaterial
+					android:id="@+id/switchBaseStation"
+					android:layout_width="match_parent"
+					android:layout_height="wrap_content"
+					android:layout_marginTop="12dp"
+					android:text="@string/community_server_toggle"
+					android:textSize="16sp"
+					android:textStyle="bold" />
+
+				<TextView
+					android:id="@+id/tvBaseStationStatus"
+					android:layout_width="match_parent"
+					android:layout_height="wrap_content"
+					android:layout_marginTop="8dp"
+					android:padding="8dp"
+					android:text="@string/community_server_status_inactive"
+					android:textColor="@color/briar_accent"
+					android:textStyle="bold" />
+
+				<TextView
+					android:id="@+id/tvBaseStationStats"
+					android:layout_width="match_parent"
+					android:layout_height="wrap_content"
+					android:layout_marginTop="4dp"
+					android:textSize="13sp" />
+			</LinearLayout>
+		</com.google.android.material.card.MaterialCardView>
+
+		<com.google.android.material.card.MaterialCardView
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:layout_marginTop="12dp"
+			app:cardBackgroundColor="@color/card_background"
+			app:cardCornerRadius="12dp"
+			app:cardElevation="2dp">
+
+			<LinearLayout
+				android:layout_width="match_parent"
+				android:layout_height="wrap_content"
+				android:orientation="vertical"
+				android:padding="16dp">
+
+				<TextView
+					android:id="@+id/tvMaxSpeedLabel"
+					android:layout_width="match_parent"
+					android:layout_height="wrap_content"
+					android:textStyle="bold" />
+
+				<SeekBar
+					android:id="@+id/seekMaxSpeed"
+					android:layout_width="match_parent"
+					android:layout_height="wrap_content"
+					android:layout_marginTop="4dp"
+					android:max="199" />
+
+				<TextView
+					android:id="@+id/tvDailyLimitLabel"
+					android:layout_width="match_parent"
+					android:layout_height="wrap_content"
+					android:layout_marginTop="12dp"
+					android:textStyle="bold" />
+
+				<SeekBar
+					android:id="@+id/seekDailyLimit"
+					android:layout_width="match_parent"
+					android:layout_height="wrap_content"
+					android:layout_marginTop="4dp"
+					android:max="99" />
+
+				<TextView
+					android:id="@+id/tvMinBatteryLabel"
+					android:layout_width="match_parent"
+					android:layout_height="wrap_content"
+					android:layout_marginTop="12dp"
+					android:textStyle="bold" />
+
+				<SeekBar
+					android:id="@+id/seekMinBattery"
+					android:layout_width="match_parent"
+					android:layout_height="wrap_content"
+					android:layout_marginTop="4dp"
+					android:max="50" />
+			</LinearLayout>
+		</com.google.android.material.card.MaterialCardView>
+
+		<com.google.android.material.card.MaterialCardView
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:layout_marginTop="12dp"
+			app:cardBackgroundColor="@color/card_background"
+			app:cardCornerRadius="12dp"
+			app:cardElevation="2dp">
+
+			<LinearLayout
+				android:layout_width="match_parent"
+				android:layout_height="wrap_content"
+				android:orientation="vertical"
+				android:padding="16dp">
+
+				<TextView
+					android:id="@+id/tvCacheSizeLabel"
+					android:layout_width="match_parent"
+					android:layout_height="wrap_content"
+					android:textStyle="bold" />
+
+				<SeekBar
+					android:id="@+id/seekCacheSize"
+					android:layout_width="match_parent"
+					android:layout_height="wrap_content"
+					android:layout_marginTop="4dp"
+					android:max="9" />
+
+				<TextView
+					android:id="@+id/tvCacheUsage"
+					android:layout_width="match_parent"
+					android:layout_height="wrap_content"
+					android:layout_marginTop="6dp"
+					android:textSize="13sp" />
+
+				<com.google.android.material.button.MaterialButton
+					android:id="@+id/btnClearCache"
+					style="@style/BriarButtonOutline"
+					android:layout_width="match_parent"
+					android:layout_height="wrap_content"
+					android:layout_marginTop="8dp"
+					android:text="@string/community_server_clear_cache" />
+			</LinearLayout>
+		</com.google.android.material.card.MaterialCardView>
+
+		<com.google.android.material.card.MaterialCardView
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:layout_marginTop="12dp"
+			app:cardBackgroundColor="@color/card_background"
+			app:cardCornerRadius="12dp"
+			app:cardElevation="2dp">
+
+			<TextView
+				android:id="@+id/tvFirewallStatus"
+				android:layout_width="match_parent"
+				android:layout_height="wrap_content"
+				android:padding="16dp"
+				android:textColor="@color/briar_accent"
+				android:textSize="13sp" />
+		</com.google.android.material.card.MaterialCardView>
+
+	</LinearLayout>
+</ScrollView>

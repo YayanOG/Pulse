@@ -20,6 +20,14 @@
 			android:id="@+id/nav_btn_blogs"
 			android:icon="@drawable/blogs"
 			android:title="@string/blogs_button" />
+		<item
+			android:id="@+id/nav_btn_pulse_browser"
+			android:icon="@drawable/ic_pulse_globe"
+			android:title="@string/nav_pulse_browser" />
+		<item
+			android:id="@+id/nav_btn_community_server"
+			android:icon="@drawable/ic_pulse_tower"
+			android:title="@string/nav_community_server" />
 	</group>
 
 	<group android:checkableBehavior="single">

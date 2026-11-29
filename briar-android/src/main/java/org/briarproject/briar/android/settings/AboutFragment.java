@@ -51,8 +51,8 @@ public class AboutFragment extends Fragment {
 		super.onStart();
 		requireActivity().setTitle(R.string.about_title);
 		briarVersion = requireActivity().findViewById(R.id.BriarVersion);
-		briarVersion.setText(
-				getString(R.string.briar_version, BuildConfig.VERSION_NAME));
+		briarVersion.setText(getString(R.string.pulse_version_info,
+				BuildConfig.VERSION_NAME, BuildConfig.APPLICATION_ID));
 		torVersion = requireActivity().findViewById(R.id.TorVersion);
 		torVersion.setText(
 				getString(R.string.tor_version, BuildConfig.TorVersion));

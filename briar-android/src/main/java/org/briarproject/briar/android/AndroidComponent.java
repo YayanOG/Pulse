@@ -84,6 +84,13 @@ import org.briarproject.briar.api.privategroup.invitation.GroupInvitationManager
 import org.briarproject.briar.api.test.TestDataCreator;
 import org.briarproject.onionwrapper.CircumventionProvider;
 import org.briarproject.onionwrapper.LocationUtils;
+import org.pulse.mesh.browser.PulseShieldEngine;
+import org.pulse.mesh.community.CommunityServerManager;
+import org.pulse.mesh.net.PulseDtnManager;
+import org.pulse.mesh.net.PulseMeshCoordinator;
+import org.pulse.mesh.net.PulseMultipathRouter;
+import org.pulse.mesh.security.ScreenshotSecurityManager;
+import org.pulse.mesh.video.PulseVideoEngine;
 
 import java.util.concurrent.Executor;
 
@@ -212,6 +219,20 @@ public interface AndroidComponent
 	Thread.UncaughtExceptionHandler exceptionHandler();
 
 	AutoDeleteManager autoDeleteManager();
+
+	ScreenshotSecurityManager screenshotSecurityManager();
+
+	PulseMultipathRouter pulseMultipathRouter();
+
+	CommunityServerManager communityServerManager();
+
+	PulseDtnManager pulseDtnManager();
+
+	PulseShieldEngine pulseShieldEngine();
+
+	PulseVideoEngine pulseVideoEngine();
+
+	PulseMeshCoordinator pulseMeshCoordinator();
 
 	void inject(SignInReminderReceiver briarService);
 

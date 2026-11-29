@@ -16,6 +16,15 @@ Thumbs.db
 # Local configuration file (sdk path, etc)
 local.properties
 
+# Signing keys & build outputs
+.signing/
+*.jks
+*.keystore
+*.apk
+*.aab
+*.ap_
+*.dex
+
 # Android Studio
 .idea/*
 !.idea/inspectionProfiles/
@@ -27,3 +36,4 @@ build/
 captures
 *.iml
 projectFilesBackup/
+adb_tmp/

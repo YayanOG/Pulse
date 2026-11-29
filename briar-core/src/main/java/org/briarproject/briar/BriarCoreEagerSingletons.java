@@ -11,6 +11,7 @@ import org.briarproject.briar.introduction.IntroductionModule;
 import org.briarproject.briar.messaging.MessagingModule;
 import org.briarproject.briar.privategroup.PrivateGroupModule;
 import org.briarproject.briar.privategroup.invitation.GroupInvitationModule;
+import org.briarproject.briar.pulse.PulseCoreModule;
 import org.briarproject.briar.sharing.SharingModule;
 
 public interface BriarCoreEagerSingletons {
@@ -37,6 +38,8 @@ public interface BriarCoreEagerSingletons {
 
 	void inject(PrivateGroupModule.EagerSingletons init);
 
+	void inject(PulseCoreModule.EagerSingletons init);
+
 	void inject(SharingModule.EagerSingletons init);
 
 	class Helper {
@@ -51,6 +54,7 @@ public interface BriarCoreEagerSingletons {
 			c.inject(new GroupInvitationModule.EagerSingletons());
 			c.inject(new MessagingModule.EagerSingletons());
 			c.inject(new PrivateGroupModule.EagerSingletons());
+			c.inject(new PulseCoreModule.EagerSingletons());
 			c.inject(new SharingModule.EagerSingletons());
 			c.inject(new IdentityModule.EagerSingletons());
 			c.inject(new IntroductionModule.EagerSingletons());

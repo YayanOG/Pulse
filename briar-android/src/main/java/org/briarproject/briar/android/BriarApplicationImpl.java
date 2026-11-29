@@ -63,6 +63,8 @@ public class BriarApplicationImpl extends Application
 		if (IS_DEBUG_BUILD) enableStrictMode();
 
 		applicationComponent = createApplicationComponent();
+		registerActivityLifecycleCallbacks(
+				applicationComponent.screenshotSecurityManager());
 		UncaughtExceptionHandler exceptionHandler =
 				applicationComponent.exceptionHandler();
 		Thread.setDefaultUncaughtExceptionHandler(exceptionHandler);

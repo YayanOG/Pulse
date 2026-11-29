@@ -13,6 +13,7 @@ import org.briarproject.briar.introduction.IntroductionModule;
 import org.briarproject.briar.messaging.MessagingModule;
 import org.briarproject.briar.privategroup.PrivateGroupModule;
 import org.briarproject.briar.privategroup.invitation.GroupInvitationModule;
+import org.briarproject.briar.pulse.PulseCoreModule;
 import org.briarproject.briar.sharing.SharingModule;
 import org.briarproject.briar.test.TestModule;
 
@@ -32,6 +33,7 @@ import dagger.Module;
 		IntroductionModule.class,
 		MessagingModule.class,
 		PrivateGroupModule.class,
+		PulseCoreModule.class,
 		SharingModule.class,
 		TestModule.class
 })

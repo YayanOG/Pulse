@@ -83,6 +83,8 @@ import org.briarproject.briar.android.sharing.ShareForumFragment;
 import org.briarproject.briar.android.sharing.SharingModule;
 import org.briarproject.briar.android.splash.SplashScreenActivity;
 import org.briarproject.briar.android.test.TestDataActivity;
+import org.pulse.mesh.browser.PulseBrowserFragment;
+import org.pulse.mesh.community.CommunityServerFragment;
 
 import dagger.Component;
 
@@ -250,4 +252,8 @@ public interface ActivityComponent {
 	void inject(ConnectViaBluetoothActivity connectViaBluetoothActivity);
 
 	void inject(MailboxActivity mailboxActivity);
+
+	void inject(PulseBrowserFragment fragment);
+
+	void inject(CommunityServerFragment fragment);
 }

@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-	<color name="briar_primary">@color/briar_night_800</color>
-	<color name="briar_accent">@color/briar_lime_600</color>
+	<color name="briar_primary">#0F2438</color>
+	<color name="briar_accent">#00E5A3</color>
 
-	<color name="preference_category_background">@color/briar_night_950</color>
+	<color name="preference_category_background">#08111A</color>
 
 	<color name="color_primary">@android:color/white</color>
 
@@ -13,9 +13,9 @@
 	<color name="notice_out">@color/briar_blue_800</color>
 	<color name="msg_stroke">@color/msg_stroke_dark</color>
 
-	<color name="window_background">@color/briar_night_950</color>
-	<color name="card_background">@color/briar_night_800</color>
-	<color name="item_background_highlight">@color/briar_night_700</color>
+	<color name="window_background">#08111A</color>
+	<color name="card_background">#101E2B</color>
+	<color name="item_background_highlight">#182C3F</color>
 
 	<color name="briar_button_text_neutral">@color/briar_blue_400</color>
 	<color name="briar_button_text_disabled">#23cccccc</color>

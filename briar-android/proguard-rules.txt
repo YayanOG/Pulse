@@ -47,3 +47,12 @@
 
 # H2 database: keep H2 MVStore classes
 -keep class org.h2.mvstore.db.MVTableEngine
+
+# Pulse Mesh classes, WebView JS bridges, and compression codecs
+-keep class org.pulse.mesh.** { *; }
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-dontwarn org.brotli.**
+-dontwarn io.airlift.compress.**
+-dontwarn sun.misc.Unsafe
