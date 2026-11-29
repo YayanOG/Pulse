@@ -176,7 +176,7 @@ public class ReportFormFragment extends BaseFragment {
 
 	private void triggerPrivacyPolicy() {
 		Intent i = new Intent(Intent.ACTION_VIEW);
-		i.setData(Uri.parse("https://briarproject.org/privacy-policy/\\"));
+		i.setData(Uri.parse("https://github.com/YayanOG/Pulse/blob/main/PRIVACY.md"));
 		tryToStartActivity(requireActivity(), i);
 	}
 

@@ -42,6 +42,7 @@ import org.briarproject.nullsafety.MethodsNotNullByDefault;
 import org.briarproject.nullsafety.ParametersNotNullByDefault;
 import org.pulse.mesh.browser.PulseBrowserFragment;
 import org.pulse.mesh.community.CommunityServerFragment;
+import org.pulse.mesh.security.PulseAutoUnlockManager;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -118,6 +119,8 @@ public class NavDrawerActivity extends BriarActivity implements
 
 	@Inject
 	LifecycleManager lifecycleManager;
+	@Inject
+	PulseAutoUnlockManager autoUnlockManager;
 
 	private DrawerLayout drawerLayout;
 	private NavigationView navigation;
@@ -366,6 +369,7 @@ public class NavDrawerActivity extends BriarActivity implements
 	}
 
 	private void signOut() {
+		autoUnlockManager.onManualSignOut();
 		drawerLayout.setDrawerLockMode(LOCK_MODE_LOCKED_CLOSED);
 		signOut(false, false);
 		finish();

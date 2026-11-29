@@ -75,7 +75,10 @@ public class AddContactActivity extends BriarActivity implements
 		}
 	}
 
-	private void handleIncomingLink(String link) {
+	private void handleIncomingLink(String rawLink) {
+		String link = rawLink.startsWith("pulse://")
+				? "briar://" + rawLink.substring("pulse://".length())
+				: rawLink;
 		if (link.equals(viewModel.getHandshakeLink().getValue())) {
 			Toast.makeText(this, R.string.intent_own_link, LENGTH_LONG)
 					.show();

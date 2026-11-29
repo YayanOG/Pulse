@@ -3,13 +3,19 @@ package org.pulse.mesh.browser;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.format.Formatter;
+import android.util.Log;
 import android.view.LayoutInflater;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.view.inputmethod.EditorInfo;
+import android.webkit.CookieManager;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -17,11 +23,14 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import com.google.android.material.button.MaterialButton;
+import com.google.android.material.card.MaterialCardView;
+import com.google.android.material.chip.Chip;
 import com.google.android.material.chip.ChipGroup;
 import com.google.android.material.switchmaterial.SwitchMaterial;
 
@@ -32,7 +41,9 @@ import org.briarproject.briar.android.navdrawer.NavDrawerActivity;
 import org.briarproject.nullsafety.MethodsNotNullByDefault;
 import org.briarproject.nullsafety.ParametersNotNullByDefault;
 import org.pulse.mesh.community.CommunityServerManager;
+import org.pulse.mesh.net.AdGuardDnsResolver;
 import org.pulse.mesh.net.PulseDtnManager;
+import org.pulse.mesh.net.PulseMeshCoordinator;
 import org.pulse.mesh.net.PulseMultipathRouter;
 import org.pulse.mesh.video.PulseHlsInterceptor;
 import org.pulse.mesh.video.PulseLocalMediaServer;
@@ -53,21 +64,34 @@ import java.util.concurrent.Executors;
 import javax.annotation.Nullable;
 import javax.inject.Inject;
 
+import androidx.activity.OnBackPressedCallback;
+import androidx.annotation.NonNull;
+import androidx.appcompat.app.ActionBar;
+import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
+import androidx.webkit.ProxyConfig;
+import androidx.webkit.ProxyController;
+import androidx.webkit.WebViewFeature;
 
 /**
  * Main "Pulse Red / Navegador" screen featuring:
  * - Live Mesh Network Monitor (normal phones vs community servers, link type, RAID speed, share toggle)
- * - Brave-style origin ad/tracker blocker with blocked counter and 3 bandwidth modes
- * - Adaptive YouTube (AV1/VP9/AVC1+Opus), Live TV HLS (.m3u8) SD selector & social autoplay blocker
- * - Offline DTN ("Mula de Datos") fallback queue
+ * - Loopback HTTP/HTTPS Proxy (127.0.0.1) via androidx.webkit.ProxyController so Chromium navigates
+ *   seamlessly over Bluetooth/Wi-Fi Direct tunnels even with Wi-Fi & Mobile Data disabled
+ * - 3-Layer Ad/Tracker Shield: AdGuard DNS (DoH + fallback) + 10,700+ local filter domains + CSS/JS cosmetic filter
+ * - 3 Modes: Escudo Estándar, Ahorro Malla (tap-to-load images), Lectura Pura (Brotli/Zstd + Jsoup)
+ * - Adaptive YouTube (AV1/VP9/AVC1-SD + Opus), Live TV HLS (.m3u8) SD selector & social autoplay guard
  */
 @MethodsNotNullByDefault
 @ParametersNotNullByDefault
 public class PulseBrowserFragment extends BaseFragment
-		implements PulseMultipathRouter.StatusListener {
+		implements PulseMultipathRouter.StatusListener, PulseShieldEngine.ShieldListener {
 
 	public static final String TAG = PulseBrowserFragment.class.getName();
+	private static final String LOG_TAG = "PulseBrowser";
 	private static final int REQ_MESH_PERMISSIONS = 4401;
 
 	@Inject
@@ -75,7 +99,13 @@ public class PulseBrowserFragment extends BaseFragment
 	@Inject
 	CommunityServerManager communityServerManager;
 	@Inject
+	PulseMeshCoordinator meshCoordinator;
+	@Inject
 	PulseShieldEngine shieldEngine;
+	@Inject
+	AdGuardDnsResolver adGuardDnsResolver;
+	@Inject
+	PulseLocalHttpProxy localHttpProxy;
 	@Inject
 	PulseVideoEngine videoEngine;
 	@Inject
@@ -87,10 +117,44 @@ public class PulseBrowserFragment extends BaseFragment
 	private TextView tvShieldCounter;
 	private SwitchMaterial switchShareInternet;
 	private EditText etBrowserUrl;
+	private View cardMeshMonitor;
+	private View barBrowserNav;
+	private View rowBrowserModes;
+	private MaterialButton btnBack;
+	private MaterialButton btnForward;
+	private MaterialButton btnReload;
+	private MaterialButton btnFullscreen;
 	private MaterialButton btnAdaptiveVideo;
+	private Chip chipAdGuardDns;
 	private ProgressBar progressBar;
 	private WebView webView;
+	private FrameLayout fullscreenVideoContainer;
+	private MaterialCardView btnExitFullscreenFloating;
+	@Nullable
+	private View customVideoView;
+	@Nullable
+	private WebChromeClient.CustomViewCallback customVideoCallback;
+	private boolean isFullscreen = false;
+	private boolean adaptiveVideoWasVisible = false;
+	@Nullable
+	private volatile String currentMainPageHost;
 	private final ExecutorService bgExecutor = Executors.newCachedThreadPool();
+
+	private final OnBackPressedCallback webViewBackCallback = new OnBackPressedCallback(false) {
+		@Override
+		public void handleOnBackPressed() {
+			if (customVideoView != null || (isFullscreen && (webView == null || !webView.canGoBack()))) {
+				exitFullscreen();
+			} else if (webView != null && webView.canGoBack()) {
+				webView.goBack();
+			} else {
+				setEnabled(false);
+				if (isAdded()) {
+					requireActivity().getOnBackPressedDispatcher().onBackPressed();
+				}
+			}
+		}
+	};
 
 	public static PulseBrowserFragment newInstance() {
 		return new PulseBrowserFragment();
@@ -118,31 +182,78 @@ public class PulseBrowserFragment extends BaseFragment
 	@Override
 	public void onViewCreated(View view, @Nullable Bundle savedInstanceState) {
 		super.onViewCreated(view, savedInstanceState);
+		cardMeshMonitor = view.findViewById(R.id.cardMeshMonitor);
+		barBrowserNav = view.findViewById(R.id.barBrowserNav);
+		rowBrowserModes = view.findViewById(R.id.rowBrowserModes);
 		tvMeshNodes = view.findViewById(R.id.tvMeshNodes);
 		tvMeshLinkType = view.findViewById(R.id.tvMeshLinkType);
 		tvRaidSpeed = view.findViewById(R.id.tvRaidSpeed);
 		tvShieldCounter = view.findViewById(R.id.tvShieldCounter);
 		switchShareInternet = view.findViewById(R.id.switchShareInternet);
 		etBrowserUrl = view.findViewById(R.id.etBrowserUrl);
+		btnBack = view.findViewById(R.id.btnBrowserBack);
+		btnForward = view.findViewById(R.id.btnBrowserForward);
+		btnReload = view.findViewById(R.id.btnBrowserReload);
+		btnFullscreen = view.findViewById(R.id.btnBrowserFullscreen);
 		btnAdaptiveVideo = view.findViewById(R.id.btnAdaptiveVideo);
+		chipAdGuardDns = view.findViewById(R.id.chipAdGuardDns);
 		progressBar = view.findViewById(R.id.browserProgress);
 		webView = view.findViewById(R.id.pulseWebView);
+		fullscreenVideoContainer = view.findViewById(R.id.fullscreenVideoContainer);
+		btnExitFullscreenFloating = view.findViewById(R.id.btnExitFullscreenFloating);
 
 		MaterialButton btnBaseStation = view.findViewById(R.id.btnOpenBaseStation);
 		MaterialButton btnGo = view.findViewById(R.id.btnBrowserGo);
 		ChipGroup chipGroup = view.findViewById(R.id.chipGroupShieldMode);
+
+		requireActivity().getOnBackPressedDispatcher()
+				.addCallback(getViewLifecycleOwner(), webViewBackCallback);
+
+		// Restore active mode selection
+		PulseShieldEngine.ShieldMode currentMode = shieldEngine.getMode();
+		if (currentMode == PulseShieldEngine.ShieldMode.MESH_SAVER) {
+			chipGroup.check(R.id.chipModeMeshSaver);
+		} else if (currentMode == PulseShieldEngine.ShieldMode.PURE_READER) {
+			chipGroup.check(R.id.chipModePureReader);
+		} else {
+			chipGroup.check(R.id.chipModeStandard);
+		}
+
+		chipAdGuardDns.setChecked(adGuardDnsResolver.isEnabled());
+		chipAdGuardDns.setOnCheckedChangeListener((btn, isChecked) -> {
+			if (btn.isPressed()) {
+				adGuardDnsResolver.setEnabled(isChecked);
+			}
+		});
 
 		switchShareInternet.setChecked(communityServerManager.isShareInternetEnabled());
 		switchShareInternet.setOnCheckedChangeListener((btn, checked) -> {
 			if (btn.isPressed()) {
 				communityServerManager.setShareInternetEnabled(checked);
 				if (checked) requestMeshPermissionsIfNeeded();
+				meshCoordinator.refreshTransports();
 			}
 		});
 
 		btnBaseStation.setOnClickListener(v -> {
 			if (getActivity() instanceof NavDrawerActivity) {
 				((NavDrawerActivity) getActivity()).openCommunityServer();
+			}
+		});
+
+		btnBack.setOnClickListener(v -> {
+			if (webView.canGoBack()) webView.goBack();
+		});
+		btnForward.setOnClickListener(v -> {
+			if (webView.canGoForward()) webView.goForward();
+		});
+		btnReload.setOnClickListener(v -> {
+			String cur = etBrowserUrl.getText().toString().trim();
+			if (!cur.isEmpty() && !cur.startsWith("about:")) {
+				webView.clearCache(false);
+				navigateTo(cur);
+			} else {
+				webView.reload();
 			}
 		});
 
@@ -158,6 +269,7 @@ public class PulseBrowserFragment extends BaseFragment
 			}
 			String current = etBrowserUrl.getText().toString().trim();
 			if (!current.isEmpty() && !current.startsWith("about:")) {
+				webView.clearCache(true);
 				navigateTo(current);
 			}
 		});
@@ -172,11 +284,35 @@ public class PulseBrowserFragment extends BaseFragment
 		});
 
 		btnAdaptiveVideo.setOnClickListener(v -> loadAdaptiveYouTubePlayer());
+		btnFullscreen.setOnClickListener(v -> enterFullscreen(false));
+		configureDraggableExitFullscreenButton();
 
+		configureLocalLoopbackProxy();
 		configureWebView();
+		updateNavButtons();
 		updateShieldBadge();
 		loadWelcomeHomePage();
 		requestMeshPermissionsIfNeeded();
+	}
+
+	private void configureLocalLoopbackProxy() {
+		try {
+			int port = localHttpProxy.startIfNeeded();
+			if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+				ProxyConfig proxyConfig = new ProxyConfig.Builder()
+						.addProxyRule("127.0.0.1:" + port)
+						.addBypassRule("127.0.0.1")
+						.addBypassRule("localhost")
+						.addBypassRule("<local>")
+						.build();
+				ProxyController.getInstance().setProxyOverride(
+						proxyConfig,
+						bgExecutor,
+						() -> Log.i(LOG_TAG, "WebView ProxyController bound to 127.0.0.1:" + port));
+			}
+		} catch (Exception e) {
+			Log.w(LOG_TAG, "Failed to bind WebView ProxyController: " + e.getMessage());
+		}
 	}
 
 	@SuppressLint("SetJavaScriptEnabled")
@@ -184,10 +320,14 @@ public class PulseBrowserFragment extends BaseFragment
 		WebSettings s = webView.getSettings();
 		s.setJavaScriptEnabled(true);
 		s.setDomStorageEnabled(true);
+		s.setDatabaseEnabled(true);
 		s.setMediaPlaybackRequiresUserGesture(true);
 		s.setSupportZoom(true);
 		s.setBuiltInZoomControls(true);
 		s.setDisplayZoomControls(false);
+		s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+		CookieManager.getInstance().setAcceptCookie(true);
+		CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false);
 
 		webView.setWebChromeClient(new WebChromeClient() {
 			@Override
@@ -200,13 +340,54 @@ public class PulseBrowserFragment extends BaseFragment
 					progressBar.setProgress(newProgress);
 				}
 			}
+
+			@Override
+			public void onShowCustomView(View view, CustomViewCallback callback) {
+				if (!isAdded()) {
+					if (callback != null) callback.onCustomViewHidden();
+					return;
+				}
+				if (customVideoView != null) {
+					if (callback != null) callback.onCustomViewHidden();
+					return;
+				}
+				customVideoView = view;
+				customVideoCallback = callback;
+				fullscreenVideoContainer.removeAllViews();
+				fullscreenVideoContainer.addView(view, new FrameLayout.LayoutParams(
+						ViewGroup.LayoutParams.MATCH_PARENT,
+						ViewGroup.LayoutParams.MATCH_PARENT));
+				fullscreenVideoContainer.setVisibility(View.VISIBLE);
+				enterFullscreen(true);
+			}
+
+			@Override
+			public void onHideCustomView() {
+				if (customVideoView == null) return;
+				fullscreenVideoContainer.removeView(customVideoView);
+				fullscreenVideoContainer.setVisibility(View.GONE);
+				customVideoView = null;
+				CustomViewCallback cb = customVideoCallback;
+				customVideoCallback = null;
+				if (cb != null) cb.onCustomViewHidden();
+				if (isFullscreen) {
+					exitFullscreen();
+				}
+			}
 		});
 
 		webView.setWebViewClient(new WebViewClient() {
 			@Override
 			public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
 				String raw = request.getUrl().toString();
+				if (!raw.startsWith("http://") && !raw.startsWith("https://")) {
+					return true;
+				}
 				String clean = shieldEngine.sanitizeUrl(raw);
+				if (shieldEngine.shouldBlockRequest(clean, currentMainPageHost, true)) {
+					updateShieldBadge();
+					return true;
+				}
 				if (!clean.equals(raw)) {
 					view.loadUrl(clean);
 					return true;
@@ -215,23 +396,40 @@ public class PulseBrowserFragment extends BaseFragment
 			}
 
 			@Override
+			public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+				super.doUpdateVisitedHistory(view, url, isReload);
+				if (!isAdded()) return;
+				if (url != null && !url.startsWith("about:") && !url.startsWith("data:")
+						&& !url.startsWith("http://127.0.0.1")) {
+					etBrowserUrl.setText(url);
+					currentMainPageHost = PulseShieldEngine.extractHost(url);
+				}
+				updateNavButtons();
+				updateVideoActionVisibility(url);
+			}
+
+			@Override
+			public void onPageCommitVisible(WebView view, String url) {
+				super.onPageCommitVisible(view, url);
+				if (!isAdded()) return;
+				injectShieldAndModeScripts(view, url);
+				updateNavButtons();
+				updateShieldBadge();
+			}
+
+			@Override
 			public void onPageFinished(WebView view, String url) {
 				super.onPageFinished(view, url);
 				if (!isAdded()) return;
-				if (url != null && !url.startsWith("about:") && !url.startsWith("data:")) {
+				if (url != null && !url.startsWith("about:") && !url.startsWith("data:")
+						&& !url.startsWith("http://127.0.0.1")) {
 					etBrowserUrl.setText(url);
+					currentMainPageHost = PulseShieldEngine.extractHost(url);
 				}
+				injectShieldAndModeScripts(view, url);
+				updateNavButtons();
 				updateVideoActionVisibility(url);
 				updateShieldBadge();
-				if (url != null) {
-					try {
-						String host = android.net.Uri.parse(url).getHost();
-						if (host != null && PulseSocialVideoGuard.isSocialFeedHost(host)) {
-							view.evaluateJavascript(PulseSocialVideoGuard.buildGuardScript(), null);
-						}
-					} catch (Exception ignored) {
-					}
-				}
 			}
 
 			@Nullable
@@ -240,28 +438,47 @@ public class PulseBrowserFragment extends BaseFragment
 				String url = request.getUrl().toString();
 				boolean isMain = request.isForMainFrame();
 				if (url.startsWith("about:") || url.startsWith("data:")
-						|| url.startsWith("http://127.0.0.1")) {
+						|| url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost")) {
 					return super.shouldInterceptRequest(view, request);
 				}
 
-				String cleanUrl = shieldEngine.sanitizeUrl(url);
-				if (shieldEngine.shouldBlockRequest(cleanUrl, isMain)) {
-					runOnUiThreadUnlessDestroyed(() -> updateShieldBadge());
-					return new WebResourceResponse("text/plain", "utf-8",
-							new ByteArrayInputStream(new byte[0]));
+				Map<String, String> reqHeaders = request.getRequestHeaders();
+				String acceptHeader = reqHeaders != null ? reqHeaders.get("Accept") : null;
+				if (acceptHeader == null && reqHeaders != null) {
+					acceptHeader = reqHeaders.get("accept");
 				}
 
-				if (shieldEngine.shouldDeferImage(cleanUrl, isMain, false)) {
-					return new WebResourceResponse("image/svg+xml", "utf-8",
-							new ByteArrayInputStream(
-									PulseShieldEngine.createImagePlaceholderSvgBytes()));
+				String cleanUrl = shieldEngine.sanitizeUrl(url);
+				if (isMain) {
+					currentMainPageHost = PulseShieldEngine.extractHost(cleanUrl);
+				}
+
+				// Layer 2: Local Shield Engine subresource & popup ad filter
+				if (shieldEngine.shouldBlockRequest(cleanUrl, currentMainPageHost, isMain)) {
+					return shieldEngine.createBlockedResponse(cleanUrl, acceptHeader);
+				}
+
+				// MESH_SAVER: Block automatic heavy video downloads and defer images to tap-to-load boxes
+				if (shieldEngine.shouldBlockHeavyMediaInMeshSaver(cleanUrl, acceptHeader, isMain)) {
+					return shieldEngine.createBlockedResponse(cleanUrl, "text/plain");
+				}
+				if (cleanUrl.contains(PulseShieldEngine.MESH_LOAD_IMG_PARAM)) {
+					shieldEngine.allowSingleImage(cleanUrl);
+				} else if (shieldEngine.shouldDeferImage(cleanUrl, acceptHeader, isMain, false)) {
+					Map<String, String> svgHeaders = new HashMap<>();
+					svgHeaders.put("Cache-Control", "no-store, no-cache, must-revalidate");
+					svgHeaders.put("Access-Control-Allow-Origin", "*");
+					return new WebResourceResponse("image/svg+xml", "utf-8", 200, "OK",
+							svgHeaders,
+							new ByteArrayInputStream(PulseShieldEngine.createImagePlaceholderSvgBytes()));
 				}
 
 				// Route HLS (.m3u8) live TV playlists through local SD selector proxy
 				if (PulseHlsInterceptor.isHlsPlaylistUrl(cleanUrl)) {
 					try {
 						PulseLocalMediaServer srv = videoEngine.getOrStartMediaServer();
-						Map<String, String> headers = new HashMap<>(request.getRequestHeaders());
+						Map<String, String> headers = reqHeaders != null
+								? new HashMap<>(reqHeaders) : new HashMap<>();
 						PulseMultipathRouter.HttpFetchResult hlsRes =
 								router.fetchUrl(cleanUrl, headers, false);
 						String rawM3u8 = new String(hlsRes.readAllBytes(), StandardCharsets.UTF_8);
@@ -278,7 +495,6 @@ public class PulseBrowserFragment extends BaseFragment
 							}
 						}
 						String prefix = srv.buildProxyUrl("");
-						// Use clean /proxy?token=...&url= base prefix
 						String proxyPrefix = prefix.substring(0, prefix.indexOf("&url=") + 5);
 						String rewritten = PulseHlsInterceptor.rewriteMediaPlaylist(
 								rawM3u8, activeUrl, proxyPrefix);
@@ -288,10 +504,11 @@ public class PulseBrowserFragment extends BaseFragment
 					}
 				}
 
-				// Pure Reader Mode (Brotli/Zstd + Jsoup)
+				// PURE_READER Mode (Brotli/Zstd + Jsoup ultra-clean text extraction)
 				if (isMain && shieldEngine.getMode() == PulseShieldEngine.ShieldMode.PURE_READER) {
 					try {
-						Map<String, String> headers = new HashMap<>(request.getRequestHeaders());
+						Map<String, String> headers = reqHeaders != null
+								? new HashMap<>(reqHeaders) : new HashMap<>();
 						headers.put("Accept-Encoding", "br, zstd, gzip");
 						PulseMultipathRouter.HttpFetchResult res = router.fetchUrl(cleanUrl, headers, false);
 						byte[] raw = res.readAllBytes();
@@ -304,20 +521,148 @@ public class PulseBrowserFragment extends BaseFragment
 					}
 				}
 
-				// Route main-frame traffic through PulseMultipathRouter if mesh gateways are active
-				if (!router.getInternetGateways().isEmpty()) {
-					try {
-						Map<String, String> headers = new HashMap<>(request.getRequestHeaders());
-						PulseMultipathRouter.HttpFetchResult res =
-								router.fetchUrl(cleanUrl, headers, true);
-						return new WebResourceResponse(res.contentType, "utf-8", res.bodyStream);
-					} catch (IOException ignored) {
-					}
-				}
-
+				// Standard & non-deferred Mesh Saver traffic flows natively through Chromium ->
+				// PulseLocalHttpProxy (127.0.0.1) -> AdGuard DNS / PulseMultipathRouter blind tunnels!
 				return super.shouldInterceptRequest(view, request);
 			}
 		});
+	}
+
+	private void injectShieldAndModeScripts(WebView view, @Nullable String url) {
+		if (url == null || url.startsWith("about:") || url.startsWith("http://127.0.0.1")) {
+			return;
+		}
+		if (shieldEngine.getMode() != PulseShieldEngine.ShieldMode.PURE_READER) {
+			view.evaluateJavascript(PulseShieldEngine.buildCosmeticFilterScript(), null);
+		}
+		if (shieldEngine.getMode() == PulseShieldEngine.ShieldMode.MESH_SAVER) {
+			view.evaluateJavascript(PulseShieldEngine.buildMeshSaverTapScript(), null);
+		}
+		try {
+			String host = Uri.parse(url).getHost();
+			if (host != null && PulseSocialVideoGuard.isSocialFeedHost(host)) {
+				view.evaluateJavascript(PulseSocialVideoGuard.buildGuardScript(), null);
+			}
+		} catch (Exception ignored) {
+		}
+	}
+
+	@SuppressLint("ClickableViewAccessibility")
+	private void configureDraggableExitFullscreenButton() {
+		final int touchSlop = ViewConfiguration.get(requireContext()).getScaledTouchSlop();
+		final float[] downRaw = new float[2];
+		final float[] startTrans = new float[2];
+		final boolean[] dragging = new boolean[1];
+		btnExitFullscreenFloating.setOnTouchListener((v, event) -> {
+			switch (event.getActionMasked()) {
+				case MotionEvent.ACTION_DOWN:
+					downRaw[0] = event.getRawX();
+					downRaw[1] = event.getRawY();
+					startTrans[0] = v.getTranslationX();
+					startTrans[1] = v.getTranslationY();
+					dragging[0] = false;
+					v.setAlpha(0.9f);
+					return true;
+				case MotionEvent.ACTION_MOVE:
+					float dx = event.getRawX() - downRaw[0];
+					float dy = event.getRawY() - downRaw[1];
+					if (!dragging[0] && (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop)) {
+						dragging[0] = true;
+					}
+					if (dragging[0]) {
+						v.setTranslationX(startTrans[0] + dx);
+						v.setTranslationY(startTrans[1] + dy);
+					}
+					return true;
+				case MotionEvent.ACTION_UP:
+					v.setAlpha(0.58f);
+					if (!dragging[0]) {
+						v.performClick();
+						exitFullscreen();
+					}
+					return true;
+				case MotionEvent.ACTION_CANCEL:
+					v.setAlpha(0.58f);
+					return true;
+				default:
+					return false;
+			}
+		});
+	}
+
+	private void enterFullscreen(boolean fromHtml5Video) {
+		if (!isAdded()) return;
+		if (!isFullscreen) {
+			isFullscreen = true;
+			adaptiveVideoWasVisible = btnAdaptiveVideo.getVisibility() == View.VISIBLE;
+			cardMeshMonitor.setVisibility(View.GONE);
+			barBrowserNav.setVisibility(View.GONE);
+			rowBrowserModes.setVisibility(View.GONE);
+			btnAdaptiveVideo.setVisibility(View.GONE);
+
+			if (getActivity() instanceof AppCompatActivity) {
+				ActionBar ab = ((AppCompatActivity) getActivity()).getSupportActionBar();
+				if (ab != null) ab.hide();
+			}
+			Window window = requireActivity().getWindow();
+			WindowInsetsControllerCompat controller =
+					WindowCompat.getInsetsController(window, window.getDecorView());
+			controller.setSystemBarsBehavior(
+					WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+			controller.hide(WindowInsetsCompat.Type.systemBars());
+		}
+		if (fromHtml5Video) {
+			fullscreenVideoContainer.setVisibility(View.VISIBLE);
+		}
+		btnExitFullscreenFloating.setVisibility(View.VISIBLE);
+		btnExitFullscreenFloating.bringToFront();
+		updateNavButtons();
+	}
+
+	private void exitFullscreen() {
+		if (!isAdded() && !isFullscreen && customVideoView == null) return;
+		isFullscreen = false;
+
+		if (customVideoView != null) {
+			fullscreenVideoContainer.removeView(customVideoView);
+			fullscreenVideoContainer.setVisibility(View.GONE);
+			customVideoView = null;
+			WebChromeClient.CustomViewCallback cb = customVideoCallback;
+			customVideoCallback = null;
+			if (cb != null) cb.onCustomViewHidden();
+		}
+
+		btnExitFullscreenFloating.setVisibility(View.GONE);
+		btnExitFullscreenFloating.setTranslationX(0f);
+		btnExitFullscreenFloating.setTranslationY(0f);
+
+		cardMeshMonitor.setVisibility(View.VISIBLE);
+		barBrowserNav.setVisibility(View.VISIBLE);
+		rowBrowserModes.setVisibility(View.VISIBLE);
+		btnAdaptiveVideo.setVisibility(adaptiveVideoWasVisible ? View.VISIBLE : View.GONE);
+
+		if (isAdded()) {
+			if (getActivity() instanceof AppCompatActivity) {
+				ActionBar ab = ((AppCompatActivity) getActivity()).getSupportActionBar();
+				if (ab != null) ab.show();
+			}
+			Window window = requireActivity().getWindow();
+			WindowInsetsControllerCompat controller =
+					WindowCompat.getInsetsController(window, window.getDecorView());
+			controller.show(WindowInsetsCompat.Type.systemBars());
+			updateNavButtons();
+		}
+	}
+
+	private void updateNavButtons() {
+		if (!isAdded() || webView == null) return;
+		boolean canBack = webView.canGoBack();
+		boolean canFwd = webView.canGoForward();
+		btnBack.setEnabled(canBack);
+		btnBack.setAlpha(canBack ? 1.0f : 0.38f);
+		btnForward.setEnabled(canFwd);
+		btnForward.setAlpha(canFwd ? 1.0f : 0.38f);
+		webViewBackCallback.setEnabled(isFullscreen || customVideoView != null || canBack);
 	}
 
 	private void navigateTo(String input) {
@@ -327,11 +672,12 @@ public class PulseBrowserFragment extends BaseFragment
 			if (trimmed.contains(".") && !trimmed.contains(" ")) {
 				trimmed = "https://" + trimmed;
 			} else {
-				trimmed = "https://duckduckgo.com/?q=" + android.net.Uri.encode(trimmed);
+				trimmed = "https://duckduckgo.com/?q=" + Uri.encode(trimmed);
 			}
 		}
 		String clean = shieldEngine.sanitizeUrl(trimmed);
 		etBrowserUrl.setText(clean);
+		currentMainPageHost = PulseShieldEngine.extractHost(clean);
 		updateVideoActionVisibility(clean);
 
 		if (router.getInternetGateways().isEmpty()
@@ -346,7 +692,10 @@ public class PulseBrowserFragment extends BaseFragment
 	private void updateVideoActionVisibility(@Nullable String url) {
 		if (!isAdded()) return;
 		boolean isYt = PulseYouTubeExtractor.extractVideoId(url) != null;
-		btnAdaptiveVideo.setVisibility(isYt ? View.VISIBLE : View.GONE);
+		adaptiveVideoWasVisible = isYt;
+		if (!isFullscreen) {
+			btnAdaptiveVideo.setVisibility(isYt ? View.VISIBLE : View.GONE);
+		}
 	}
 
 	private void loadAdaptiveYouTubePlayer() {
@@ -354,8 +703,11 @@ public class PulseBrowserFragment extends BaseFragment
 		bgExecutor.execute(() -> {
 			String html = videoEngine.tryBuildAdaptiveYouTubeHtml(url);
 			runOnUiThreadUnlessDestroyed(() -> {
-				if (html != null) {
-					webView.loadDataWithBaseURL("http://127.0.0.1/", html,
+				if (html != null && isAdded()) {
+					String baseUrl = html.contains("http://127.0.0.1")
+							? "http://127.0.0.1/"
+							: "https://www.youtube-nocookie.com/";
+					webView.loadDataWithBaseURL(baseUrl, html,
 							"text/html", "utf-8", null);
 				}
 			});
@@ -369,15 +721,20 @@ public class PulseBrowserFragment extends BaseFragment
 				+ "padding:20px;margin:0;} h2{color:#00E5A3;margin-top:0;}"
 				+ ".card{background:#101E2B;border:1px solid #18364A;border-radius:12px;"
 				+ "padding:14px;margin-bottom:12px;} b{color:#00B4D8;}</style></head><body>"
-				+ "<h2>Pulse Red / Navegador Blindado</h2>"
-				+ "<div class='card'><b>RAID Multipath Mesh:</b> Divide descargas en bloques "
-				+ "paralelos por Bluetooth (64 KB) y Wi-Fi Direct Turbo (256-512 KB) con túneles TLS ciegos.</div>"
-				+ "<div class='card'><b>Escudo Brave + Video Adaptativo:</b> Bloquea anuncios y rastreadores "
-				+ "en origen. Prioriza AV1 / VP9 + Opus en YouTube y pista SD en TV en vivo (.m3u8).</div>"
-				+ "<div class='card'><b>Mula de Datos DTN:</b> Si no hay internet en ruta, cifra y guarda "
-				+ "peticiones para sincronizar al cruzarse con otros nodos Pulse.</div>"
+				+ "<h2>Pulse Red / Navegador Blindado v1.0.1</h2>"
+				+ "<div class='card'><b>RAID Multipath Mesh (BLE L2CAP + RFCOMM + Wi-Fi Direct):</b> "
+				+ "Descubre nodos cercanos sin emparejar y enruta el navegador por proxy local 127.0.0.1 con túneles TLS ciegos.</div>"
+				+ "<div class='card'><b>Escudo 3 Capas + AdGuard DNS (DoH):</b> "
+				+ "AdGuard DNS (dns.adguard-dns.com) + 10,700+ dominios locales + filtrado cosmético CSS/JS.</div>"
+				+ "<div class='card'><b>Ahorro Malla y Video Adaptativo:</b> "
+				+ "Bloquea imágenes pesadas (toca un recuadro para cargarla), prioriza AV1/VP9 + Opus y pista SD en .m3u8.</div>"
 				+ "</body></html>";
 		webView.loadDataWithBaseURL("about:blank", html, "text/html", "utf-8", null);
+	}
+
+	@Override
+	public void onBlockedCountChanged(int totalBlocked) {
+		runOnUiThreadUnlessDestroyed(this::updateShieldBadge);
 	}
 
 	private void updateShieldBadge() {
@@ -390,18 +747,31 @@ public class PulseBrowserFragment extends BaseFragment
 	public void onStart() {
 		super.onStart();
 		requireActivity().setTitle(R.string.pulse_browser_title);
+		if (chipAdGuardDns != null) {
+			chipAdGuardDns.setChecked(adGuardDnsResolver.isEnabled());
+		}
 		router.addStatusListener(this);
+		shieldEngine.addListener(this);
+		updateShieldBadge();
 	}
 
 	@Override
 	public void onStop() {
 		super.onStop();
+		if (isFullscreen || customVideoView != null) {
+			exitFullscreen();
+		}
 		router.removeStatusListener(this);
+		shieldEngine.removeListener(this);
 	}
 
 	@Override
 	public void onDestroyView() {
+		if (isFullscreen || customVideoView != null) {
+			exitFullscreen();
+		}
 		super.onDestroyView();
+		webViewBackCallback.setEnabled(false);
 		webView.destroy();
 	}
 
@@ -440,9 +810,20 @@ public class PulseBrowserFragment extends BaseFragment
 		}
 		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
 			addIfMissing(needed, Manifest.permission.NEARBY_WIFI_DEVICES);
+		} else {
+			addIfMissing(needed, Manifest.permission.ACCESS_FINE_LOCATION);
 		}
 		if (!needed.isEmpty()) {
 			requestPermissions(needed.toArray(new String[0]), REQ_MESH_PERMISSIONS);
+		}
+	}
+
+	@Override
+	public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions,
+			@NonNull int[] grantResults) {
+		super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+		if (requestCode == REQ_MESH_PERMISSIONS) {
+			meshCoordinator.refreshTransports();
 		}
 	}
 

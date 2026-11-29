@@ -14,17 +14,27 @@ import static org.briarproject.bramble.api.contact.HandshakeLinkConstants.LINK_R
 
 class IntentRouter {
 
+	static String normalizeContactLink(String raw) {
+		if (raw == null) return null;
+		if (raw.startsWith("pulse://")) {
+			return "briar://" + raw.substring("pulse://".length());
+		}
+		return raw;
+	}
+
 	static void handleExternalIntent(Context ctx, Intent i) {
 		String action = i.getAction();
-		// add remote contact with clicked briar:// link
-		if (ACTION_VIEW.equals(action) && "briar".equals(i.getScheme())) {
+		// add remote contact with clicked briar:// or pulse:// link
+		if (ACTION_VIEW.equals(action) &&
+				("briar".equals(i.getScheme()) || "pulse".equals(i.getScheme()))) {
 			redirect(ctx, i, AddContactActivity.class);
 		}
-		// add remote contact with shared briar:// link
+		// add remote contact with shared briar:// or pulse:// link
 		else if (ACTION_SEND.equals(action) &&
 				"text/plain".equals(i.getType()) &&
 				i.getStringExtra(EXTRA_TEXT) != null &&
-				LINK_REGEX.matcher(i.getStringExtra(EXTRA_TEXT)).find()) {
+				LINK_REGEX.matcher(normalizeContactLink(
+						i.getStringExtra(EXTRA_TEXT))).find()) {
 			redirect(ctx, i, AddContactActivity.class);
 		}
 	}

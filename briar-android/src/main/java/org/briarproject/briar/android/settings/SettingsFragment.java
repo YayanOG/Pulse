@@ -46,7 +46,8 @@ public class SettingsFragment extends PreferenceFragmentCompat {
 	private static final String PREF_KEY_EXPLODE = "pref_key_explode";
 	private static final String PREF_KEY_MAILBOX = "pref_key_mailbox";
 
-	private static final String DOWNLOAD_URL = "https://briarproject.org/download/";
+	private static final String DOWNLOAD_URL =
+			"https://github.com/YayanOG/Pulse/releases";
 
 	@Inject
 	ViewModelProvider.Factory viewModelFactory;

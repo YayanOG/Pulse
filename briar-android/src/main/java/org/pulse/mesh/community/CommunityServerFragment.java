@@ -1,6 +1,11 @@
 package org.pulse.mesh.community;
 
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.format.Formatter;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -16,9 +21,16 @@ import org.briarproject.briar.android.activity.ActivityComponent;
 import org.briarproject.briar.android.fragment.BaseFragment;
 import org.briarproject.nullsafety.MethodsNotNullByDefault;
 import org.briarproject.nullsafety.ParametersNotNullByDefault;
+import org.pulse.mesh.net.PulseMeshCoordinator;
+
+import java.util.ArrayList;
+import java.util.List;
 
 import javax.annotation.Nullable;
 import javax.inject.Inject;
+
+import androidx.annotation.NonNull;
+import androidx.core.content.ContextCompat;
 
 @MethodsNotNullByDefault
 @ParametersNotNullByDefault
@@ -26,9 +38,13 @@ public class CommunityServerFragment extends BaseFragment
 		implements CommunityServerManager.Listener {
 
 	public static final String TAG = CommunityServerFragment.class.getName();
+	private static final int REQ_SERVER_MESH_PERMS = 4402;
+	private static final long STATS_REFRESH_MS = 2_000L;
 
 	@Inject
 	CommunityServerManager communityServerManager;
+	@Inject
+	PulseMeshCoordinator meshCoordinator;
 
 	private SwitchMaterial switchBaseStation;
 	private TextView tvStatus;
@@ -43,6 +59,17 @@ public class CommunityServerFragment extends BaseFragment
 	private SeekBar seekDailyLimit;
 	private SeekBar seekMinBattery;
 	private SeekBar seekCacheSize;
+
+	private final Handler uiHandler = new Handler(Looper.getMainLooper());
+	private final Runnable periodicRefreshTask = new Runnable() {
+		@Override
+		public void run() {
+			if (isAdded()) {
+				renderStats(communityServerManager.getStats());
+				uiHandler.postDelayed(this, STATS_REFRESH_MS);
+			}
+		}
+	};
 
 	public static CommunityServerFragment newInstance() {
 		return new CommunityServerFragment();
@@ -87,6 +114,10 @@ public class CommunityServerFragment extends BaseFragment
 		switchBaseStation.setOnCheckedChangeListener((btn, isChecked) -> {
 			if (btn.isPressed()) {
 				communityServerManager.setBaseStationEnabled(isChecked);
+				if (isChecked) {
+					requestServerPermissionsIfNeeded();
+				}
+				meshCoordinator.refreshTransports();
 			}
 		});
 
@@ -100,6 +131,11 @@ public class CommunityServerFragment extends BaseFragment
 				communityServerManager.setCacheSizeGb(progress + 1)));
 
 		btnClearCache.setOnClickListener(v -> communityServerManager.clearCache());
+
+		if (communityServerManager.isBaseStationEnabled()) {
+			requestServerPermissionsIfNeeded();
+			meshCoordinator.refreshTransports();
+		}
 	}
 
 	@Override
@@ -107,11 +143,15 @@ public class CommunityServerFragment extends BaseFragment
 		super.onStart();
 		requireActivity().setTitle(R.string.community_server_title);
 		communityServerManager.addListener(this);
+		renderStats(communityServerManager.getStats());
+		uiHandler.removeCallbacks(periodicRefreshTask);
+		uiHandler.postDelayed(periodicRefreshTask, STATS_REFRESH_MS);
 	}
 
 	@Override
 	public void onStop() {
 		super.onStop();
+		uiHandler.removeCallbacks(periodicRefreshTask);
 		communityServerManager.removeListener(this);
 	}
 
@@ -148,6 +188,40 @@ public class CommunityServerFragment extends BaseFragment
 		String maxStr = Formatter.formatShortFileSize(requireContext(), s.cacheMaxBytes);
 		tvCacheUsage.setText(getString(R.string.community_server_cache_usage, usedStr, maxStr));
 		tvFirewall.setText(getString(R.string.community_server_firewall_status, s.blockedLanAttempts));
+	}
+
+	private void requestServerPermissionsIfNeeded() {
+		if (!isAdded()) return;
+		List<String> needed = new ArrayList<>();
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+			addIfMissing(needed, Manifest.permission.BLUETOOTH_SCAN);
+			addIfMissing(needed, Manifest.permission.BLUETOOTH_CONNECT);
+			addIfMissing(needed, Manifest.permission.BLUETOOTH_ADVERTISE);
+		}
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+			addIfMissing(needed, Manifest.permission.NEARBY_WIFI_DEVICES);
+		} else {
+			addIfMissing(needed, Manifest.permission.ACCESS_FINE_LOCATION);
+		}
+		if (!needed.isEmpty()) {
+			requestPermissions(needed.toArray(new String[0]), REQ_SERVER_MESH_PERMS);
+		}
+	}
+
+	@Override
+	public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions,
+			@NonNull int[] grantResults) {
+		super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+		if (requestCode == REQ_SERVER_MESH_PERMS) {
+			meshCoordinator.refreshTransports();
+		}
+	}
+
+	private void addIfMissing(List<String> needed, String permission) {
+		if (ContextCompat.checkSelfPermission(requireContext(), permission)
+				!= PackageManager.PERMISSION_GRANTED) {
+			needed.add(permission);
+		}
 	}
 
 	private static class SimpleSeekListener implements SeekBar.OnSeekBarChangeListener {

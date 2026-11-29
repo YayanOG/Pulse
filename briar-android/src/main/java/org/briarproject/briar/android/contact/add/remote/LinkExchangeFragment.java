@@ -157,7 +157,11 @@ public class LinkExchangeFragment extends BaseFragment {
 			return null;
 		}
 
-		Matcher matcher = LINK_REGEX.matcher(link);
+		String normalizedInput = link.toString().trim();
+		if (normalizedInput.startsWith("pulse://")) {
+			normalizedInput = "briar://" + normalizedInput.substring("pulse://".length());
+		}
+		Matcher matcher = LINK_REGEX.matcher(normalizedInput);
 		if (matcher.find()) {
 			String linkWithoutSchema = matcher.group(2);
 			// Check also if this is our own link. This was loaded already,
@@ -169,7 +173,7 @@ public class LinkExchangeFragment extends BaseFragment {
 				return null;
 			}
 			linkInputLayout.setError(null);
-			return link.toString();
+			return normalizedInput;
 		}
 		linkInputLayout.setError(getString(R.string.invalid_link));
 		linkInput.requestFocus();

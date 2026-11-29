@@ -84,6 +84,8 @@ public class PulsePeerNode implements Closeable {
 	private final AtomicLong ewmaThroughputBps = new AtomicLong(250_000L);
 	private final AtomicLong rttMs = new AtomicLong(80L);
 	private final AtomicLong bytesTransferred = new AtomicLong(0L);
+	private final AtomicLong windowBytes = new AtomicLong(0L);
+	private volatile long windowStartMs = System.currentTimeMillis();
 	private volatile long lastPingSentMs = 0L;
 
 	public PulsePeerNode(String peerId, LinkType linkType,
@@ -388,6 +390,20 @@ public class PulsePeerNode implements Closeable {
 
 	private void recordTransferSample(int bytes) {
 		bytesTransferred.addAndGet(bytes);
+		long wb = windowBytes.addAndGet(bytes);
+		long now = System.currentTimeMillis();
+		long elapsed = now - windowStartMs;
+		if (elapsed >= 1_000L && wb > 0) {
+			windowStartMs = now;
+			windowBytes.set(0L);
+			long bps = (wb * 8_000L) / elapsed;
+			long prev = ewmaThroughputBps.get();
+			ewmaThroughputBps.set((prev * 2 + bps * 2) / 4);
+		}
+	}
+
+	public long getBytesTransferred() {
+		return bytesTransferred.get();
 	}
 
 	public String getPeerId() {

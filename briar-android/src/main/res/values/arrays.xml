@@ -94,4 +94,13 @@
 		<item>30</item>
 		<item>60</item>
 	</string-array>
+
+	<string-array name="pref_startup_unlock_entries">
+		<item>@string/pref_startup_unlock_password_entry</item>
+		<item>@string/pref_startup_unlock_auto_entry</item>
+	</string-array>
+	<string-array name="pref_startup_unlock_values">
+		<item>password</item>
+		<item>auto</item>
+	</string-array>
 </resources>

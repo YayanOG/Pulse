@@ -1,21 +1,50 @@
 package org.pulse.mesh.community;
 
+import org.pulse.mesh.net.AdGuardDnsResolver;
+
 import java.io.IOException;
 import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
+
+import javax.annotation.Nullable;
 
 /**
  * Strict LAN isolation firewall for Community Gateways and mesh relays.
  * Blocks loopback, RFC1918 private networks, CGNAT, link-local, multicast,
  * and IPv6 ULA/link-local/loopback/IPv4-mapped private addresses.
+ * Also integrates AdGuard DNS resolution on Gateway nodes to block ad/tracker domains
+ * before opening outbound sockets for offline mesh clients.
  */
 public class PrivateNetworkFirewall {
 
+	public interface BlockCallback {
+		void onPrivateAddressBlocked(String target);
+	}
+
 	private final AtomicLong blockedAttempts = new AtomicLong(0);
+	@Nullable
+	private volatile AdGuardDnsResolver dnsResolver;
+	@Nullable
+	private volatile BlockCallback blockCallback;
+
+	public void setDnsResolver(@Nullable AdGuardDnsResolver dnsResolver) {
+		this.dnsResolver = dnsResolver;
+	}
+
+	public void setBlockCallback(@Nullable BlockCallback blockCallback) {
+		this.blockCallback = blockCallback;
+	}
+
+	private void recordBlocked(String target) {
+		blockedAttempts.incrementAndGet();
+		BlockCallback cb = blockCallback;
+		if (cb != null) cb.onPrivateAddressBlocked(target);
+	}
 
 	public long getBlockedAttempts() {
 		return blockedAttempts.get();
@@ -23,27 +52,29 @@ public class PrivateNetworkFirewall {
 
 	public void validateHostAndPort(String host, int port) throws SecurityException {
 		if (host == null || host.trim().isEmpty()) {
-			blockedAttempts.incrementAndGet();
+			recordBlocked("<empty>");
 			throw new SecurityException("Empty destination host blocked");
 		}
 		if (port <= 0 || port > 65535) {
-			blockedAttempts.incrementAndGet();
+			recordBlocked(host + ":" + port);
 			throw new SecurityException("Invalid destination port blocked: " + port);
 		}
 		String lower = host.trim().toLowerCase();
-		if (lower.equals("localhost") || lower.endsWith(".local") || lower.endsWith(".internal")) {
-			blockedAttempts.incrementAndGet();
+		if (lower.equals("localhost") || lower.endsWith(".local")
+				|| lower.endsWith(".internal") || lower.endsWith(".lan")
+				|| lower.endsWith(".home.arpa")) {
+			recordBlocked(host);
 			throw new SecurityException("Local hostname blocked by LAN firewall: " + host);
 		}
 	}
 
 	public void validateAddress(InetAddress address) throws SecurityException {
 		if (address == null) {
-			blockedAttempts.incrementAndGet();
+			recordBlocked("<null>");
 			throw new SecurityException("Null InetAddress blocked");
 		}
 		if (isBlockedAddress(address)) {
-			blockedAttempts.incrementAndGet();
+			recordBlocked(address.getHostAddress());
 			throw new SecurityException("Private/local network IP blocked: " + address.getHostAddress());
 		}
 	}
@@ -132,7 +163,14 @@ public class PrivateNetworkFirewall {
 	public Socket resolveAndConnect(String host, int port, int connectTimeoutMs)
 			throws IOException, SecurityException {
 		validateHostAndPort(host, port);
-		InetAddress[] resolved = InetAddress.getAllByName(host);
+		InetAddress[] resolved;
+		AdGuardDnsResolver resolver = this.dnsResolver;
+		if (resolver != null) {
+			List<InetAddress> list = resolver.lookup(host);
+			resolved = list.toArray(new InetAddress[0]);
+		} else {
+			resolved = InetAddress.getAllByName(host);
+		}
 		if (resolved == null || resolved.length == 0) {
 			throw new IOException("DNS resolution returned no addresses for " + host);
 		}

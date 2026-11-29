@@ -5,11 +5,15 @@ import android.app.ActivityManager;
 import android.app.ActivityManager.MemoryInfo;
 import android.app.KeyguardManager;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.graphics.drawable.Drawable;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Debug;
 import android.text.Spannable;
 import android.text.SpannableString;
@@ -35,8 +39,8 @@ import org.briarproject.bramble.api.contact.Contact;
 import org.briarproject.bramble.api.identity.Author;
 import org.briarproject.bramble.api.system.AndroidExecutor;
 import org.briarproject.bramble.util.StringUtils;
+import org.briarproject.briar.BuildConfig;
 import org.briarproject.briar.R;
-import org.briarproject.briar.android.reporting.FeedbackActivity;
 import org.briarproject.briar.android.view.ArticleMovementMethod;
 import org.briarproject.briar.api.android.MemoryStats;
 import org.briarproject.nullsafety.MethodsNotNullByDefault;
@@ -386,14 +390,49 @@ public class UiUtils {
 		return fm.hasEnrolledFingerprints() && fm.isHardwareDetected();
 	}
 
+	private static final String PULSE_ISSUES_URL = "https://github.com/YayanOG/Pulse/issues";
+
 	public static void triggerFeedback(Context ctx) {
 		triggerFeedback(ctx, null);
 	}
 
 	public static void triggerFeedback(Context ctx,
 			@Nullable String initialComment) {
-		startDevReportActivity(ctx, FeedbackActivity.class, null, null, null,
-				initialComment);
+		StringBuilder diag = new StringBuilder();
+		diag.append("Pulse v").append(BuildConfig.VERSION_NAME)
+				.append(" (").append(BuildConfig.APPLICATION_ID).append(")\n")
+				.append("Device: ").append(Build.MANUFACTURER).append(" ")
+				.append(Build.MODEL).append("\n")
+				.append("Android: ").append(Build.VERSION.RELEASE)
+				.append(" (API ").append(SDK_INT).append(")");
+		if (!StringUtils.isNullOrEmpty(initialComment)) {
+			diag.append("\nNote: ").append(initialComment);
+		}
+		if (ctx instanceof Activity && !((Activity) ctx).isFinishing()) {
+			new MaterialAlertDialogBuilder(ctx, R.style.BriarDialogTheme)
+					.setTitle(R.string.pulse_feedback_title)
+					.setMessage(R.string.pulse_feedback_message)
+					.setPositiveButton(R.string.pulse_feedback_open_issues, (d, w) -> {
+						Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(PULSE_ISSUES_URL));
+						tryToStartActivity(ctx, i);
+					})
+					.setNeutralButton(R.string.pulse_feedback_copy_diag, (d, w) -> {
+						ClipboardManager cm = (ClipboardManager)
+								ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+						if (cm != null) {
+							cm.setPrimaryClip(ClipData.newPlainText(
+									"Pulse Diagnostics", diag.toString()));
+							Toast.makeText(ctx, R.string.pulse_feedback_copied,
+									Toast.LENGTH_SHORT).show();
+						}
+					})
+					.setNegativeButton(R.string.cancel, null)
+					.show();
+		} else {
+			Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(PULSE_ISSUES_URL));
+			i.addFlags(FLAG_ACTIVITY_NEW_TASK);
+			tryToStartActivity(ctx, i);
+		}
 	}
 
 	public static void startDevReportActivity(Context ctx,

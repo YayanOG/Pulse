@@ -9,9 +9,10 @@ import android.net.NetworkCapabilities;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.preference.PreferenceManager;
+import android.util.Log;
 
+import org.pulse.mesh.net.AdGuardDnsResolver;
 import org.pulse.mesh.net.PulseMultipathRouter;
-import org.pulse.mesh.net.PulsePeerNode;
 import org.pulse.mesh.net.PulseTunnelProtocol;
 import org.pulse.mesh.net.TokenBucketRateLimiter;
 
@@ -22,7 +23,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
-import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 
@@ -30,10 +30,13 @@ import javax.inject.Singleton;
  * Manages the voluntary "Community Server (Base Station)" mode:
  * - Advertises NODE_TYPE_COMMUNITY_GATEWAY (75-85% RAID priority).
  * - Enforces max shared speed (Mbps), daily data cap (GB), and min battery auto-off.
- * - Maintains CommunityCacheStore (1-10 GB) and strict PrivateNetworkFirewall LAN isolation.
+ * - Maintains CommunityCacheStore (1-10 GB), AdGuard DNS gateway resolution,
+ *   and strict PrivateNetworkFirewall LAN isolation.
  */
 @Singleton
 public class CommunityServerManager {
+
+	private static final String TAG = "PulseCommunity";
 
 	public interface Listener {
 		void onCommunityServerStateChanged(CommunityStats stats);
@@ -100,13 +103,18 @@ public class CommunityServerManager {
 	private final AtomicInteger minBatteryPct = new AtomicInteger(20);
 	private final AtomicLong dailyBytesShared = new AtomicLong(0L);
 	private volatile int trackedDayOfYear;
+	private volatile long lastStatsNotifyMs = 0L;
 	private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
 
 	@Inject
-	public CommunityServerManager(Application app, PulseMultipathRouter router) {
+	public CommunityServerManager(Application app, PulseMultipathRouter router,
+			AdGuardDnsResolver adGuardDnsResolver) {
 		this.app = app;
 		this.router = router;
 		this.prefs = PreferenceManager.getDefaultSharedPreferences(app);
+
+		this.firewall.setDnsResolver(adGuardDnsResolver);
+		this.firewall.setBlockCallback(target -> notifyListeners());
 
 		this.baseStationEnabled.set(prefs.getBoolean(PREF_BASE_STATION, false));
 		this.shareInternetEnabled.set(prefs.getBoolean(PREF_SHARE_INTERNET, false)
@@ -132,6 +140,7 @@ public class CommunityServerManager {
 
 		this.router.setLocalCache(this.cacheStore);
 		this.router.setShareInternetEnabled(this.shareInternetEnabled.get());
+		this.router.addStatusListener(snap -> notifyListenersThrottled());
 	}
 
 	public PrivateNetworkFirewall getFirewall() {
@@ -167,6 +176,8 @@ public class CommunityServerManager {
 			prefs.edit().putBoolean(PREF_SHARE_INTERNET, true).apply();
 		}
 		prefs.edit().putBoolean(PREF_BASE_STATION, enabled).apply();
+		Log.i(TAG, "Community Server (Base Station) enabled=" + enabled
+				+ " shareInternet=" + shareInternetEnabled.get());
 		notifyListeners();
 	}
 
@@ -182,6 +193,7 @@ public class CommunityServerManager {
 		}
 		router.setShareInternetEnabled(enabled);
 		prefs.edit().putBoolean(PREF_SHARE_INTERNET, enabled).apply();
+		Log.i(TAG, "Share Internet enabled=" + enabled);
 		notifyListeners();
 	}
 
@@ -244,6 +256,15 @@ public class CommunityServerManager {
 		long total = dailyBytesShared.addAndGet(bytes);
 		if ((total & 0xFFFFL) < bytes) {
 			prefs.edit().putLong(PREF_DAILY_BYTES, total).apply();
+		}
+		notifyListenersThrottled();
+	}
+
+	private void notifyListenersThrottled() {
+		long now = System.currentTimeMillis();
+		if (now - lastStatsNotifyMs >= 1_000L) {
+			lastStatsNotifyMs = now;
+			notifyListeners();
 		}
 	}
 

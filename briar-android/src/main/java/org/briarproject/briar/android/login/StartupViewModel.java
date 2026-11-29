@@ -16,6 +16,7 @@ import org.briarproject.briar.android.viewmodel.LiveEvent;
 import org.briarproject.briar.android.viewmodel.MutableLiveEvent;
 import org.briarproject.briar.api.android.AndroidNotificationManager;
 import org.briarproject.nullsafety.NotNullByDefault;
+import org.pulse.mesh.security.PulseAutoUnlockManager;
 
 import java.util.concurrent.Executor;
 
@@ -46,6 +47,7 @@ public class StartupViewModel extends AndroidViewModel
 	private final AccountManager accountManager;
 	private final AndroidNotificationManager notificationManager;
 	private final EventBus eventBus;
+	private final PulseAutoUnlockManager autoUnlockManager;
 	@IoExecutor
 	private final Executor ioExecutor;
 
@@ -61,15 +63,37 @@ public class StartupViewModel extends AndroidViewModel
 			LifecycleManager lifecycleManager,
 			AndroidNotificationManager notificationManager,
 			EventBus eventBus,
+			PulseAutoUnlockManager autoUnlockManager,
 			@IoExecutor Executor ioExecutor) {
 		super(app);
 		this.accountManager = accountManager;
 		this.notificationManager = notificationManager;
 		this.eventBus = eventBus;
+		this.autoUnlockManager = autoUnlockManager;
 		this.ioExecutor = ioExecutor;
 
-		updateState(lifecycleManager.getLifecycleState());
 		eventBus.addListener(this);
+		if (!accountManager.hasDatabaseKey() && accountManager.accountExists()) {
+			String savedPwd = autoUnlockManager.tryDecryptSavedPassword();
+			if (savedPwd != null && !savedPwd.isEmpty()) {
+				// Do not emit STARTING before the DB key is set, otherwise
+				// BriarService could start without a key. Emit SIGNED_IN after signIn().
+				android.util.Log.i("PulseSecurity", "Keystore auto-unlock: signing in automatically");
+				ioExecutor.execute(() -> {
+					try {
+						accountManager.signIn(savedPwd);
+						autoUnlockManager.onSessionUnlocked(savedPwd);
+						passwordValidated.postEvent(SUCCESS);
+						state.postValue(SIGNED_IN);
+					} catch (DecryptionException e) {
+						autoUnlockManager.onManualSignOut();
+						state.postValue(SIGNED_OUT);
+					}
+				});
+				return;
+			}
+		}
+		updateState(lifecycleManager.getLifecycleState());
 	}
 
 	@Override
@@ -110,6 +134,7 @@ public class StartupViewModel extends AndroidViewModel
 		ioExecutor.execute(() -> {
 			try {
 				accountManager.signIn(password);
+				autoUnlockManager.onSessionUnlocked(password);
 				passwordValidated.postEvent(SUCCESS);
 				state.postValue(SIGNED_IN);
 			} catch (DecryptionException e) {
@@ -132,6 +157,7 @@ public class StartupViewModel extends AndroidViewModel
 
 	@UiThread
 	void deleteAccount() {
+		autoUnlockManager.onManualSignOut();
 		accountManager.deleteAccount();
 		accountDeleted.setEvent(true);
 	}

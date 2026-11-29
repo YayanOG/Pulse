@@ -10,6 +10,7 @@ import org.briarproject.briar.android.viewmodel.LiveEvent;
 import org.briarproject.briar.android.viewmodel.MutableLiveEvent;
 import org.briarproject.nullsafety.MethodsNotNullByDefault;
 import org.briarproject.nullsafety.ParametersNotNullByDefault;
+import org.pulse.mesh.security.PulseAutoUnlockManager;
 
 import java.util.concurrent.Executor;
 import java.util.logging.Logger;
@@ -46,18 +47,21 @@ class SetupViewModel extends AndroidViewModel {
 	private final Executor ioExecutor;
 	private final PasswordStrengthEstimator strengthEstimator;
 	private final DozeHelper dozeHelper;
+	private final PulseAutoUnlockManager autoUnlockManager;
 
 	@Inject
 	SetupViewModel(Application app,
 			AccountManager accountManager,
 			@IoExecutor Executor ioExecutor,
 			PasswordStrengthEstimator strengthEstimator,
-			DozeHelper dozeHelper) {
+			DozeHelper dozeHelper,
+			PulseAutoUnlockManager autoUnlockManager) {
 		super(app);
 		this.accountManager = accountManager;
 		this.ioExecutor = ioExecutor;
 		this.strengthEstimator = strengthEstimator;
 		this.dozeHelper = dozeHelper;
+		this.autoUnlockManager = autoUnlockManager;
 
 		ioExecutor.execute(() -> {
 			if (accountManager.accountExists()) {
@@ -109,6 +113,7 @@ class SetupViewModel extends AndroidViewModel {
 		isCreatingAccount.setValue(true);
 		ioExecutor.execute(() -> {
 			if (accountManager.createAccount(authorName, password)) {
+				autoUnlockManager.onSessionUnlocked(password);
 				LOG.info("Created account");
 				state.postEvent(CREATED);
 			} else {

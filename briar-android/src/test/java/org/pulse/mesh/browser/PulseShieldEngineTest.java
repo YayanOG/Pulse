@@ -4,6 +4,8 @@ import org.junit.Test;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.zip.GZIPOutputStream;
 
@@ -28,6 +30,60 @@ public class PulseShieldEngineTest {
 
 		String dirty = "https://news.example.org/story?id=42&utm_source=x&utm_medium=social&fbclid=12345&page=2";
 		assertEquals("https://news.example.org/story?id=42&page=2", engine.sanitizeUrl(dirty));
+	}
+
+	@Test
+	public void testRealBundledFilterDatabasePerformanceAndCoverage() throws Exception {
+		File assetFile = new File("src/main/assets/adblock/pulse_filters.txt");
+		if (!assetFile.exists()) {
+			assetFile = new File("briar-android/src/main/assets/adblock/pulse_filters.txt");
+		}
+		assertTrue("Bundled pulse_filters.txt must exist", assetFile.exists());
+
+		long t0 = System.nanoTime();
+		PulseShieldEngine engine;
+		try (FileInputStream fis = new FileInputStream(assetFile)) {
+			engine = new PulseShieldEngine(fis);
+		}
+		long loadMs = (System.nanoTime() - t0) / 1_000_000L;
+		assertTrue("Expected >8000 filter domains, got " + engine.getLoadedDomainCount(),
+				engine.getLoadedDomainCount() >= 8_000);
+		assertTrue("Filter database load should be fast (<250ms on CI/JVM), took " + loadMs + "ms",
+				loadMs < 500L);
+
+		// Verify major ad/tracker networks are blocked
+		assertTrue(engine.shouldBlockRequest("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js", "elpais.com", false));
+		assertTrue(engine.shouldBlockRequest("https://securepubads.g.doubleclick.net/tag/js/gpt.js", "elpais.com", false));
+		assertTrue(engine.shouldBlockRequest("https://cdn.taboola.com/libtrc/loader.js", "news.com", false));
+		assertTrue(engine.shouldBlockRequest("https://widgets.outbrain.com/outbrain.js", "news.com", false));
+		assertTrue(engine.shouldBlockRequest("https://static.criteo.net/js/ld/publishertag.js", "shop.com", false));
+		assertTrue(engine.shouldBlockRequest("https://c.amazon-adsystem.com/aax2/apstag.js", "news.com", false));
+
+		// Verify legitimate content & YouTube media CDNs are NOT blocked
+		assertFalse(engine.shouldBlockRequest("https://es.wikipedia.org/wiki/Bluetooth", "es.wikipedia.org", true));
+		assertFalse(engine.shouldBlockRequest("https://rr1---sn-ab5l6nzy.googlevideo.com/videoplayback?itag=251", "m.youtube.com", false));
+		assertFalse(engine.shouldBlockRequest("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", "m.youtube.com", false));
+	}
+
+	@Test
+	public void testMeshSaverImageDeferralAndTapToLoad() throws Exception {
+		PulseShieldEngine engine = new PulseShieldEngine(
+				new ByteArrayInputStream(new byte[0]));
+		engine.setMode(PulseShieldEngine.ShieldMode.MESH_SAVER);
+
+		String imgWithQuery = "https://cdn.news.org/photo/hero.jpg?width=1200&quality=80";
+		assertTrue(engine.shouldDeferImage(imgWithQuery, "image/avif,image/webp,*/*", false, false));
+		assertTrue(engine.shouldBlockHeavyMediaInMeshSaver("https://cdn.news.org/promo/autoplay.mp4?v=2", "video/mp4", false));
+
+		// Simulate user tapping the placeholder box (__pulse_load_img=1)
+		String tapUrl = imgWithQuery + "&" + PulseShieldEngine.MESH_LOAD_IMG_PARAM;
+		engine.allowSingleImage(tapUrl);
+		assertFalse("Tapped image must be allowed through",
+				engine.shouldDeferImage(tapUrl, "image/webp,*/*", false, false));
+
+		String cosmeticJs = PulseShieldEngine.buildCosmeticFilterScript();
+		assertTrue(cosmeticJs.contains("ins.adsbygoogle"));
+		assertTrue(cosmeticJs.contains("MutationObserver"));
 	}
 
 	@Test

@@ -62,21 +62,19 @@ public class AboutFragment extends Fragment {
 		briarPrivacyPolicy =
 				requireActivity().findViewById(R.id.BriarPrivacyPolicy);
 		briarWebsite.setOnClickListener(View -> {
-			String url = "https://briarproject.org/";
+			String url = "https://github.com/YayanOG/Pulse";
 			goToUrl(url);
 		});
 		briarSourceCode.setOnClickListener(View -> {
-			String url = "https://code.briarproject.org/briar/briar";
+			String url = "https://github.com/YayanOG/Pulse";
 			goToUrl(url);
 		});
 		briarChangelog.setOnClickListener(View -> {
-			String url =
-					"https://code.briarproject.org/briar/briar/-/wikis/changelog";
+			String url = "https://github.com/YayanOG/Pulse/releases";
 			goToUrl(url);
 		});
 		briarPrivacyPolicy.setOnClickListener(View -> {
-			String url =
-					"https://briarproject.org/privacy-policy/";
+			String url = "https://github.com/YayanOG/Pulse/blob/main/PRIVACY.md";
 			goToUrl(url);
 		});
 	}

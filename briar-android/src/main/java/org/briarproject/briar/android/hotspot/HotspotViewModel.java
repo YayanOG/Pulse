@@ -174,7 +174,7 @@ class HotspotViewModel extends DbViewModel
 	}
 
 	static String getApkFileName() {
-		return "briar" + (DEBUG ? "-debug-" : "-") + VERSION_NAME + ".apk";
+		return "Pulse-v" + VERSION_NAME + (DEBUG ? "-debug" : "") + ".apk";
 	}
 
 	private void writeApk(OutputStream out, Uri uriToShare) {

@@ -1,7 +1,6 @@
 package org.pulse.mesh.net;
 
 import org.pulse.mesh.community.CommunityCacheStore;
-import org.pulse.mesh.community.PrivateNetworkFirewall;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -27,6 +26,7 @@ import javax.inject.Inject;
 import javax.inject.Singleton;
 import javax.net.SocketFactory;
 
+import okhttp3.Dns;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -35,7 +35,8 @@ import okhttp3.ResponseBody;
 /**
  * Core RAID 0 + RAID 5 (failover) multipath mesh HTTP/TLS router.
  * Splits downloads into parallel Range: bytes=X-Y blocks across connected
- * Bluetooth RFCOMM and Wi-Fi Direct peers using blind TCP/TLS tunnels.
+ * Bluetooth (BLE L2CAP CoC / Classic RFCOMM) and Wi-Fi Direct Turbo peers
+ * using blind TCP/TLS tunnels, and integrates AdGuard DNS for direct uplink.
  */
 @Singleton
 public class PulseMultipathRouter {
@@ -94,6 +95,11 @@ public class PulseMultipathRouter {
 			this.servedFromMesh = servedFromMesh;
 		}
 
+		public String getCleanMimeType() {
+			int semi = contentType.indexOf(';');
+			return (semi > 0 ? contentType.substring(0, semi) : contentType).trim();
+		}
+
 		public byte[] readAllBytes() throws IOException {
 			try (InputStream in = bodyStream;
 				 ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
@@ -110,19 +116,43 @@ public class PulseMultipathRouter {
 	private final Map<String, PulsePeerNode> peers = new ConcurrentHashMap<>();
 	private final CopyOnWriteArrayList<StatusListener> listeners = new CopyOnWriteArrayList<>();
 	private final ExecutorService raidExecutor = Executors.newCachedThreadPool();
-	private final PrivateNetworkFirewall localFirewall = new PrivateNetworkFirewall();
 	private final AtomicBoolean shareInternetEnabled = new AtomicBoolean(false);
 	private final AtomicInteger dtnPendingCount = new AtomicInteger(0);
+	private final AtomicInteger tunnelRoundRobin = new AtomicInteger(0);
 	private final AtomicReference<CommunityCacheStore> localCache = new AtomicReference<>();
-
-	private final OkHttpClient directClient = new OkHttpClient.Builder()
-			.connectTimeout(15, TimeUnit.SECONDS)
-			.readTimeout(30, TimeUnit.SECONDS)
-			.followRedirects(true)
-			.build();
+	@Nullable
+	private final AdGuardDnsResolver adGuardDnsResolver;
+	private final OkHttpClient directClient;
 
 	@Inject
+	public PulseMultipathRouter(AdGuardDnsResolver adGuardDnsResolver) {
+		this.adGuardDnsResolver = adGuardDnsResolver;
+		this.directClient = new OkHttpClient.Builder()
+				.dns(adGuardDnsResolver)
+				.connectTimeout(15, TimeUnit.SECONDS)
+				.readTimeout(30, TimeUnit.SECONDS)
+				.followRedirects(true)
+				.build();
+	}
+
+	// Constructor for JVM unit tests
 	public PulseMultipathRouter() {
+		this.adGuardDnsResolver = null;
+		this.directClient = new OkHttpClient.Builder()
+				.dns(Dns.SYSTEM)
+				.connectTimeout(15, TimeUnit.SECONDS)
+				.readTimeout(30, TimeUnit.SECONDS)
+				.followRedirects(true)
+				.build();
+	}
+
+	@Nullable
+	public AdGuardDnsResolver getAdGuardDnsResolver() {
+		return adGuardDnsResolver;
+	}
+
+	public OkHttpClient getDirectClient() {
+		return directClient;
 	}
 
 	public void setLocalCache(@Nullable CommunityCacheStore cacheStore) {
@@ -153,19 +183,28 @@ public class PulseMultipathRouter {
 	}
 
 	public void registerPeer(PulsePeerNode peer) {
+		PulsePeerNode previous = peers.put(peer.getPeerId(), peer);
+		if (previous != null && previous != peer) {
+			previous.setDisconnectListener(null);
+			previous.close();
+		}
 		peer.setDisconnectListener(p -> {
 			peers.remove(p.getPeerId(), p);
 			notifyListeners();
 		});
-		peers.put(peer.getPeerId(), peer);
 		notifyListeners();
 	}
 
 	public void unregisterPeer(String peerId) {
 		PulsePeerNode removed = peers.remove(peerId);
 		if (removed != null) {
+			removed.setDisconnectListener(null);
 			removed.close();
 		}
+		notifyListeners();
+	}
+
+	public void notifyPeerUpdated() {
 		notifyListeners();
 	}
 
@@ -199,7 +238,7 @@ public class PulseMultipathRouter {
 			else normal++;
 			if (p.getLinkType() == PulsePeerNode.LinkType.WIFI_DIRECT) hasWifi = true;
 			else hasBt = true;
-			if (p.hasInternetUplink()) {
+			if (p.hasInternetUplink() || p.getBytesTransferred() > 0) {
 				totalBps += p.getEwmaThroughputBps();
 			}
 		}
@@ -210,17 +249,13 @@ public class PulseMultipathRouter {
 				shareInternetEnabled.get(), dtnPendingCount.get());
 	}
 
-	private void notifyListeners() {
+	public void notifyListeners() {
 		MeshStatusSnapshot snap = getStatusSnapshot();
 		for (StatusListener l : listeners) {
 			l.onMeshStatusChanged(snap);
 		}
 	}
 
-	/**
-	 * Determines optimal RAID chunk size based on active transport links:
-	 * ~64 KB on pure Bluetooth, 256-512 KB on Wi-Fi Direct Turbo.
-	 */
 	public static int selectChunkSize(List<PulsePeerNode> gateways) {
 		int wifiCount = 0;
 		for (PulsePeerNode p : gateways) {
@@ -233,10 +268,6 @@ public class PulseMultipathRouter {
 		return BLUETOOTH_CHUNK_SIZE;
 	}
 
-	/**
-	 * Schedules chunks with 80% priority (within 75-85% target) to
-	 * NODE_TYPE_COMMUNITY_GATEWAY peers when mixed with normal mobile nodes.
-	 */
 	public static PulsePeerNode selectPeerForChunk(List<PulsePeerNode> gateways, int chunkIndex) {
 		if (gateways.isEmpty()) {
 			throw new IllegalStateException("No gateways available");
@@ -250,7 +281,6 @@ public class PulseMultipathRouter {
 			else normal.add(p);
 		}
 		if (!community.isEmpty() && !normal.isEmpty()) {
-			// 80% (8 out of 10 chunks) go to Community Gateways, 20% to normal phones
 			int slot = Math.abs(chunkIndex) % 10;
 			if (slot < 8) {
 				return selectWeightedBySpeed(community, chunkIndex);
@@ -280,14 +310,31 @@ public class PulseMultipathRouter {
 		return list.get(0);
 	}
 
-	public boolean hasAnyRoute() {
-		return !getInternetGateways().isEmpty() || hasDirectLocalUplink();
-	}
-
-	private boolean hasDirectLocalUplink() {
-		// In standard browser usage when user has local internet, allow direct client if no mesh relay is needed;
-		// when mesh relays exist, prioritize mesh multipath routing.
-		return true;
+	/**
+	 * Opens a blind end-to-end TCP/TLS tunnel across connected mesh gateways using
+	 * RAID weighted scheduling (80% Community Server priority) and automatic failover.
+	 */
+	public Socket openMultipathTunnelSocket(String host, int port, int timeoutMs)
+			throws IOException {
+		List<PulsePeerNode> gateways = getInternetGateways();
+		if (gateways.isEmpty()) {
+			throw new IOException("No mesh internet gateways connected");
+		}
+		int baseIdx = tunnelRoundRobin.getAndIncrement();
+		IOException lastErr = null;
+		int maxAttempts = Math.min(4, Math.max(1, gateways.size()));
+		for (int attempt = 0; attempt < maxAttempts; attempt++) {
+			List<PulsePeerNode> current = getInternetGateways();
+			if (current.isEmpty()) break;
+			PulsePeerNode peer = selectPeerForChunk(current, baseIdx + attempt);
+			try {
+				return peer.openBlindTunnelSocket(host, port, timeoutMs);
+			} catch (IOException e) {
+				lastErr = e;
+			}
+		}
+		if (lastErr != null) throw lastErr;
+		throw new IOException("All mesh gateways failed to open tunnel to " + host + ":" + port);
 	}
 
 	public OkHttpClient createTunnelClientForPeer(PulsePeerNode peer) {
@@ -299,24 +346,24 @@ public class PulseMultipathRouter {
 
 			@Override
 			public Socket createSocket(String host, int port) throws IOException {
-				return peer.openBlindTunnelSocket(host, port, 12_000);
+				return peer.openBlindTunnelSocket(host, port, 15_000);
 			}
 
 			@Override
 			public Socket createSocket(String host, int port, InetAddress localHost, int localPort)
 					throws IOException {
-				return peer.openBlindTunnelSocket(host, port, 12_000);
+				return peer.openBlindTunnelSocket(host, port, 15_000);
 			}
 
 			@Override
 			public Socket createSocket(InetAddress host, int port) throws IOException {
-				return peer.openBlindTunnelSocket(host.getHostName(), port, 12_000);
+				return peer.openBlindTunnelSocket(host.getHostName(), port, 15_000);
 			}
 
 			@Override
 			public Socket createSocket(InetAddress address, int port,
 					InetAddress localAddress, int localPort) throws IOException {
-				return peer.openBlindTunnelSocket(address.getHostName(), port, 12_000);
+				return peer.openBlindTunnelSocket(address.getHostName(), port, 15_000);
 			}
 		};
 		return directClient.newBuilder()
@@ -326,19 +373,13 @@ public class PulseMultipathRouter {
 				.build();
 	}
 
-	/**
-	 * Fetches a URL using connected mesh gateways (RAID 0 striped Range requests when supported
-	 * and length > chunkSize) with automatic chunk failover on disconnect, or falls back to
-	 * local direct uplink if no mesh gateway is connected.
-	 */
 	public HttpFetchResult fetchUrl(String url, Map<String, String> headers,
 			boolean forceMeshOnly) throws IOException {
-		// Check local Community Cache first
 		CommunityCacheStore cache = localCache.get();
 		if (cache != null) {
 			byte[] cached = cache.get(url);
 			if (cached != null) {
-				return new HttpFetchResult(200, "application/octet-stream", "",
+				return new HttpFetchResult(200, guessContentType(url), "",
 						cached.length, new ByteArrayInputStream(cached), true);
 			}
 		}
@@ -351,19 +392,17 @@ public class PulseMultipathRouter {
 			return fetchDirect(url, headers);
 		}
 
-		// Try remote Community Gateway cache if available
 		for (PulsePeerNode gw : gateways) {
 			if (gw.isCommunityGateway()) {
 				byte[] remoteHit = gw.lookupRemoteCache(url, 1500);
 				if (remoteHit != null && remoteHit.length > 0) {
-					return new HttpFetchResult(200, "application/octet-stream", "",
+					return new HttpFetchResult(200, guessContentType(url), "",
 							remoteHit.length, new ByteArrayInputStream(remoteHit), true);
 				}
 			}
 		}
 
 		int chunkSize = selectChunkSize(gateways);
-		// Probe first chunk via primary gateway
 		PulsePeerNode primary = selectPeerForChunk(gateways, 0);
 		OkHttpClient primaryClient = createTunnelClientForPeer(primary);
 
@@ -390,14 +429,12 @@ public class PulseMultipathRouter {
 				contentType = headResp.header("Content-Type");
 			}
 		} catch (IOException ignored) {
-			// Some servers reject HEAD; fall through to single-stream GET
 		}
 
 		if (supportsRanges && contentLength > chunkSize) {
 			return fetchMultipathRanges(url, headers, contentType, contentLength, chunkSize);
 		}
 
-		// Single blind-tunnel GET with failover across gateways
 		IOException lastErr = null;
 		for (int attempt = 0; attempt < gateways.size(); attempt++) {
 			PulsePeerNode gw = gateways.get(attempt);
@@ -417,6 +454,7 @@ public class PulseMultipathRouter {
 				byte[] bytes = body.bytes();
 				resp.close();
 				gw.recordTransferSample(bytes.length, System.currentTimeMillis() - start);
+				notifyListeners();
 				if (cache != null && resp.code() == 200 && bytes.length < 4 * 1024 * 1024) {
 					cache.put(url, bytes);
 				}
@@ -430,16 +468,18 @@ public class PulseMultipathRouter {
 				lastErr = e;
 			}
 		}
+		if (!forceMeshOnly) {
+			return fetchDirect(url, headers);
+		}
 		if (lastErr != null) throw lastErr;
 		throw new IOException("All mesh gateways failed");
 	}
 
 	public HttpFetchResult fetchMultipathRanges(String url, Map<String, String> headers,
-			String contentType, long contentLength, int chunkSize) throws IOException {
+			String contentType, long contentLength, int chunkSize) {
 		int totalChunks = (int) ((contentLength + chunkSize - 1L) / chunkSize);
 		RaidSegmentedInputStream stream = new RaidSegmentedInputStream(contentLength, totalChunks);
 
-		// Dispatch parallel Range chunk workers with automatic peer failover
 		int maxWorkers = Math.min(totalChunks, Math.max(2, getInternetGateways().size() * 2));
 		AtomicInteger nextChunk = new AtomicInteger(0);
 		for (int w = 0; w < maxWorkers; w++) {
@@ -452,6 +492,7 @@ public class PulseMultipathRouter {
 					try {
 						byte[] chunk = fetchSingleRangeWithFailover(url, headers, idx, rangeStart, rangeEnd);
 						stream.putChunk(idx, chunk);
+						notifyListeners();
 					} catch (IOException e) {
 						stream.fail(e);
 						break;
@@ -523,8 +564,18 @@ public class PulseMultipathRouter {
 				new ByteArrayInputStream(data), false);
 	}
 
+	private static String guessContentType(String url) {
+		String l = url.toLowerCase();
+		if (l.contains(".m3u8")) return "application/vnd.apple.mpegurl";
+		if (l.contains(".mp4")) return "video/mp4";
+		if (l.contains(".webm")) return "video/webm";
+		if (l.contains(".html") || l.endsWith("/")) return "text/html";
+		return "application/octet-stream";
+	}
+
 	public void shutdown() {
 		for (PulsePeerNode peer : peers.values()) {
+			peer.setDisconnectListener(null);
 			peer.close();
 		}
 		peers.clear();

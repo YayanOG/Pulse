@@ -144,7 +144,18 @@ public class BriarService extends Service {
 			}
 			Notification foregroundNotification =
 					notificationManager.getForegroundNotification();
-			startForeground(ONGOING_NOTIFICATION_ID, foregroundNotification);
+			if (SDK_INT >= 29) {
+				try {
+					startForeground(ONGOING_NOTIFICATION_ID,
+							foregroundNotification,
+							android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+				} catch (Exception e) {
+					startForeground(ONGOING_NOTIFICATION_ID,
+							foregroundNotification);
+				}
+			} else {
+				startForeground(ONGOING_NOTIFICATION_ID, foregroundNotification);
+			}
 			// Start the services in a background thread
 			wakeLockManager.executeWakefully(() -> {
 				StartResult result = lifecycleManager.startServices(dbKey);

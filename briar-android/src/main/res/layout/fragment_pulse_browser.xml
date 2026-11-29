@@ -1,194 +1,315 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
 	xmlns:app="http://schemas.android.com/apk/res-auto"
+	android:id="@+id/browserRootContainer"
 	android:layout_width="match_parent"
 	android:layout_height="match_parent"
-	android:background="@color/window_background"
-	android:orientation="vertical">
+	android:background="@color/window_background">
 
-	<!-- Live Mesh Network Monitor Bar -->
-	<com.google.android.material.card.MaterialCardView
-		android:layout_width="match_parent"
-		android:layout_height="wrap_content"
-		android:layout_margin="8dp"
-		app:cardBackgroundColor="@color/card_background"
-		app:cardCornerRadius="10dp"
-		app:cardElevation="2dp">
-
-		<LinearLayout
-			android:layout_width="match_parent"
-			android:layout_height="wrap_content"
-			android:orientation="vertical"
-			android:padding="10dp">
-
-			<LinearLayout
-				android:layout_width="match_parent"
-				android:layout_height="wrap_content"
-				android:gravity="center_vertical"
-				android:orientation="horizontal">
-
-				<TextView
-					android:id="@+id/tvMeshNodes"
-					android:layout_width="0dp"
-					android:layout_height="wrap_content"
-					android:layout_weight="1"
-					android:text="@string/pulse_monitor_nodes"
-					android:textSize="12sp"
-					android:textStyle="bold" />
-
-				<TextView
-					android:id="@+id/tvMeshLinkType"
-					android:layout_width="wrap_content"
-					android:layout_height="wrap_content"
-					android:text="@string/pulse_monitor_link_none"
-					android:textColor="@color/briar_accent"
-					android:textSize="12sp"
-					android:textStyle="bold" />
-			</LinearLayout>
-
-			<LinearLayout
-				android:layout_width="match_parent"
-				android:layout_height="wrap_content"
-				android:layout_marginTop="4dp"
-				android:gravity="center_vertical"
-				android:orientation="horizontal">
-
-				<TextView
-					android:id="@+id/tvRaidSpeed"
-					android:layout_width="0dp"
-					android:layout_height="wrap_content"
-					android:layout_weight="1"
-					android:textSize="12sp" />
-
-				<com.google.android.material.switchmaterial.SwitchMaterial
-					android:id="@+id/switchShareInternet"
-					android:layout_width="wrap_content"
-					android:layout_height="wrap_content"
-					android:text="@string/pulse_share_internet"
-					android:textSize="12sp" />
-
-				<com.google.android.material.button.MaterialButton
-					android:id="@+id/btnOpenBaseStation"
-					style="@style/BriarButtonFlat.Positive.Tiny"
-					android:layout_width="wrap_content"
-					android:layout_height="wrap_content"
-					android:layout_marginStart="6dp"
-					android:text="@string/pulse_open_base_station" />
-			</LinearLayout>
-		</LinearLayout>
-	</com.google.android.material.card.MaterialCardView>
-
-	<!-- Browser Address & Shield Bar -->
 	<LinearLayout
 		android:layout_width="match_parent"
-		android:layout_height="wrap_content"
-		android:gravity="center_vertical"
-		android:orientation="horizontal"
-		android:paddingStart="8dp"
-		android:paddingEnd="8dp">
+		android:layout_height="match_parent"
+		android:orientation="vertical">
 
-		<EditText
-			android:id="@+id/etBrowserUrl"
-			android:layout_width="0dp"
-			android:layout_height="40dp"
-			android:layout_weight="1"
-			android:background="@color/card_background"
-			android:hint="@string/pulse_url_hint"
-			android:imeOptions="actionGo"
-			android:inputType="textUri"
-			android:maxLines="1"
-			android:paddingStart="10dp"
-			android:paddingEnd="10dp"
-			android:singleLine="true"
-			android:textSize="13sp" />
+		<!-- Live Mesh Network Monitor Bar -->
+		<com.google.android.material.card.MaterialCardView
+			android:id="@+id/cardMeshMonitor"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:layout_margin="8dp"
+			app:cardBackgroundColor="@color/card_background"
+			app:cardCornerRadius="10dp"
+			app:cardElevation="2dp">
+
+			<LinearLayout
+				android:layout_width="match_parent"
+				android:layout_height="wrap_content"
+				android:orientation="vertical"
+				android:padding="10dp">
+
+				<LinearLayout
+					android:layout_width="match_parent"
+					android:layout_height="wrap_content"
+					android:gravity="center_vertical"
+					android:orientation="horizontal">
+
+					<TextView
+						android:id="@+id/tvMeshNodes"
+						android:layout_width="0dp"
+						android:layout_height="wrap_content"
+						android:layout_weight="1"
+						android:text="@string/pulse_monitor_nodes"
+						android:textSize="12sp"
+						android:textStyle="bold" />
+
+					<TextView
+						android:id="@+id/tvMeshLinkType"
+						android:layout_width="wrap_content"
+						android:layout_height="wrap_content"
+						android:text="@string/pulse_monitor_link_none"
+						android:textColor="@color/briar_accent"
+						android:textSize="12sp"
+						android:textStyle="bold" />
+				</LinearLayout>
+
+				<LinearLayout
+					android:layout_width="match_parent"
+					android:layout_height="wrap_content"
+					android:layout_marginTop="4dp"
+					android:gravity="center_vertical"
+					android:orientation="horizontal">
+
+					<TextView
+						android:id="@+id/tvRaidSpeed"
+						android:layout_width="0dp"
+						android:layout_height="wrap_content"
+						android:layout_weight="1"
+						android:textSize="12sp" />
+
+					<com.google.android.material.switchmaterial.SwitchMaterial
+						android:id="@+id/switchShareInternet"
+						android:layout_width="wrap_content"
+						android:layout_height="wrap_content"
+						android:text="@string/pulse_share_internet"
+						android:textSize="12sp" />
+
+					<com.google.android.material.button.MaterialButton
+						android:id="@+id/btnOpenBaseStation"
+						style="@style/BriarButtonFlat.Positive.Tiny"
+						android:layout_width="wrap_content"
+						android:layout_height="wrap_content"
+						android:layout_marginStart="6dp"
+						android:text="@string/pulse_open_base_station" />
+				</LinearLayout>
+			</LinearLayout>
+		</com.google.android.material.card.MaterialCardView>
+
+		<!-- Browser Navigation, Address & Shield Bar -->
+		<LinearLayout
+			android:id="@+id/barBrowserNav"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:gravity="center_vertical"
+			android:orientation="horizontal"
+			android:paddingStart="6dp"
+			android:paddingEnd="6dp">
+
+			<com.google.android.material.button.MaterialButton
+				android:id="@+id/btnBrowserBack"
+				style="@style/BriarButtonFlat.Positive.Tiny"
+				android:layout_width="32dp"
+				android:layout_height="38dp"
+				android:contentDescription="@string/pulse_back"
+				android:insetTop="0dp"
+				android:insetBottom="0dp"
+				android:minWidth="0dp"
+				android:padding="0dp"
+				android:text="◀"
+				android:textSize="13sp" />
+
+			<com.google.android.material.button.MaterialButton
+				android:id="@+id/btnBrowserForward"
+				style="@style/BriarButtonFlat.Positive.Tiny"
+				android:layout_width="32dp"
+				android:layout_height="38dp"
+				android:contentDescription="@string/pulse_forward"
+				android:insetTop="0dp"
+				android:insetBottom="0dp"
+				android:minWidth="0dp"
+				android:padding="0dp"
+				android:text="▶"
+				android:textSize="13sp" />
+
+			<com.google.android.material.button.MaterialButton
+				android:id="@+id/btnBrowserReload"
+				style="@style/BriarButtonFlat.Positive.Tiny"
+				android:layout_width="32dp"
+				android:layout_height="38dp"
+				android:contentDescription="@string/pulse_reload"
+				android:insetTop="0dp"
+				android:insetBottom="0dp"
+				android:minWidth="0dp"
+				android:padding="0dp"
+				android:text="↻"
+				android:textSize="15sp" />
+
+			<EditText
+				android:id="@+id/etBrowserUrl"
+				android:layout_width="0dp"
+				android:layout_height="38dp"
+				android:layout_marginStart="2dp"
+				android:layout_weight="1"
+				android:background="@color/card_background"
+				android:hint="@string/pulse_url_hint"
+				android:imeOptions="actionGo"
+				android:inputType="textUri"
+				android:maxLines="1"
+				android:paddingStart="8dp"
+				android:paddingEnd="8dp"
+				android:singleLine="true"
+				android:textSize="13sp" />
+
+			<com.google.android.material.button.MaterialButton
+				android:id="@+id/btnBrowserGo"
+				style="@style/BriarButtonFlat.Positive.Tiny"
+				android:layout_width="wrap_content"
+				android:layout_height="38dp"
+				android:layout_marginStart="3dp"
+				android:minWidth="40dp"
+				android:paddingStart="6dp"
+				android:paddingEnd="6dp"
+				android:text="@string/pulse_go" />
+
+			<com.google.android.material.button.MaterialButton
+				android:id="@+id/btnBrowserFullscreen"
+				style="@style/BriarButtonFlat.Positive.Tiny"
+				android:layout_width="34dp"
+				android:layout_height="38dp"
+				android:layout_marginStart="2dp"
+				android:contentDescription="@string/pulse_fullscreen"
+				android:insetTop="0dp"
+				android:insetBottom="0dp"
+				android:minWidth="0dp"
+				android:padding="0dp"
+				android:text="⛶"
+				android:textSize="15sp" />
+
+			<TextView
+				android:id="@+id/tvShieldCounter"
+				android:layout_width="wrap_content"
+				android:layout_height="wrap_content"
+				android:layout_marginStart="3dp"
+				android:background="@color/briar_primary"
+				android:paddingStart="6dp"
+				android:paddingTop="5dp"
+				android:paddingEnd="6dp"
+				android:paddingBottom="5dp"
+				android:textColor="@android:color/white"
+				android:textSize="11sp"
+				android:textStyle="bold" />
+		</LinearLayout>
+
+		<!-- 3 Shield Modes + AdGuard DNS Toggle -->
+		<HorizontalScrollView
+			android:id="@+id/rowBrowserModes"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:paddingStart="8dp"
+			android:paddingEnd="8dp"
+			android:scrollbars="none">
+
+			<LinearLayout
+				android:layout_width="wrap_content"
+				android:layout_height="wrap_content"
+				android:gravity="center_vertical"
+				android:orientation="horizontal">
+
+				<com.google.android.material.chip.ChipGroup
+					android:id="@+id/chipGroupShieldMode"
+					android:layout_width="wrap_content"
+					android:layout_height="wrap_content"
+					app:selectionRequired="true"
+					app:singleSelection="true">
+
+					<com.google.android.material.chip.Chip
+						android:id="@+id/chipModeStandard"
+						style="@style/Widget.MaterialComponents.Chip.Choice"
+						android:layout_width="wrap_content"
+						android:layout_height="wrap_content"
+						android:checked="true"
+						android:text="@string/pulse_mode_standard"
+						android:textSize="12sp" />
+
+					<com.google.android.material.chip.Chip
+						android:id="@+id/chipModeMeshSaver"
+						style="@style/Widget.MaterialComponents.Chip.Choice"
+						android:layout_width="wrap_content"
+						android:layout_height="wrap_content"
+						android:text="@string/pulse_mode_mesh_saver"
+						android:textSize="12sp" />
+
+					<com.google.android.material.chip.Chip
+						android:id="@+id/chipModePureReader"
+						style="@style/Widget.MaterialComponents.Chip.Choice"
+						android:layout_width="wrap_content"
+						android:layout_height="wrap_content"
+						android:text="@string/pulse_mode_pure_reader"
+						android:textSize="12sp" />
+				</com.google.android.material.chip.ChipGroup>
+
+				<com.google.android.material.chip.Chip
+					android:id="@+id/chipAdGuardDns"
+					style="@style/Widget.MaterialComponents.Chip.Filter"
+					android:layout_width="wrap_content"
+					android:layout_height="wrap_content"
+					android:layout_marginStart="8dp"
+					android:checkable="true"
+					android:checked="true"
+					android:text="@string/pulse_adguard_chip"
+					android:textSize="12sp" />
+			</LinearLayout>
+		</HorizontalScrollView>
 
 		<com.google.android.material.button.MaterialButton
-			android:id="@+id/btnBrowserGo"
-			style="@style/BriarButtonFlat.Positive.Tiny"
-			android:layout_width="wrap_content"
-			android:layout_height="40dp"
-			android:layout_marginStart="4dp"
-			android:text="@string/pulse_go" />
-
-		<TextView
-			android:id="@+id/tvShieldCounter"
-			android:layout_width="wrap_content"
+			android:id="@+id/btnAdaptiveVideo"
+			style="@style/BriarButtonOutline.Positive"
+			android:layout_width="match_parent"
 			android:layout_height="wrap_content"
-			android:layout_marginStart="4dp"
-			android:background="@color/briar_primary"
-			android:paddingStart="8dp"
-			android:paddingTop="4dp"
-			android:paddingEnd="8dp"
-			android:paddingBottom="4dp"
-			android:textColor="@android:color/white"
-			android:textSize="11sp"
-			android:textStyle="bold" />
+			android:layout_marginStart="8dp"
+			android:layout_marginEnd="8dp"
+			android:layout_marginBottom="4dp"
+			android:text="@string/pulse_video_play"
+			android:visibility="gone" />
+
+		<ProgressBar
+			android:id="@+id/browserProgress"
+			style="@style/Widget.AppCompat.ProgressBar.Horizontal"
+			android:layout_width="match_parent"
+			android:layout_height="3dp"
+			android:visibility="gone" />
+
+		<WebView
+			android:id="@+id/pulseWebView"
+			android:layout_width="match_parent"
+			android:layout_height="0dp"
+			android:layout_weight="1" />
+
 	</LinearLayout>
 
-	<!-- 3 Shield Modes + Adaptive Video Trigger -->
-	<HorizontalScrollView
+	<!-- Container for native HTML5 video fullscreen (onShowCustomView) -->
+	<FrameLayout
+		android:id="@+id/fullscreenVideoContainer"
 		android:layout_width="match_parent"
-		android:layout_height="wrap_content"
-		android:scrollbars="none"
-		android:paddingStart="8dp"
-		android:paddingEnd="8dp">
-
-		<com.google.android.material.chip.ChipGroup
-			android:id="@+id/chipGroupShieldMode"
-			android:layout_width="wrap_content"
-			android:layout_height="wrap_content"
-			app:selectionRequired="true"
-			app:singleSelection="true">
-
-			<com.google.android.material.chip.Chip
-				android:id="@+id/chipModeStandard"
-				style="@style/Widget.MaterialComponents.Chip.Choice"
-				android:layout_width="wrap_content"
-				android:layout_height="wrap_content"
-				android:checked="true"
-				android:text="@string/pulse_mode_standard"
-				android:textSize="12sp" />
-
-			<com.google.android.material.chip.Chip
-				android:id="@+id/chipModeMeshSaver"
-				style="@style/Widget.MaterialComponents.Chip.Choice"
-				android:layout_width="wrap_content"
-				android:layout_height="wrap_content"
-				android:text="@string/pulse_mode_mesh_saver"
-				android:textSize="12sp" />
-
-			<com.google.android.material.chip.Chip
-				android:id="@+id/chipModePureReader"
-				style="@style/Widget.MaterialComponents.Chip.Choice"
-				android:layout_width="wrap_content"
-				android:layout_height="wrap_content"
-				android:text="@string/pulse_mode_pure_reader"
-				android:textSize="12sp" />
-		</com.google.android.material.chip.ChipGroup>
-	</HorizontalScrollView>
-
-	<com.google.android.material.button.MaterialButton
-		android:id="@+id/btnAdaptiveVideo"
-		style="@style/BriarButtonOutline.Positive"
-		android:layout_width="match_parent"
-		android:layout_height="wrap_content"
-		android:layout_marginStart="8dp"
-		android:layout_marginEnd="8dp"
-		android:layout_marginBottom="4dp"
-		android:text="@string/pulse_video_play"
+		android:layout_height="match_parent"
+		android:background="#000000"
 		android:visibility="gone" />
 
-	<ProgressBar
-		android:id="@+id/browserProgress"
-		style="@style/Widget.AppCompat.ProgressBar.Horizontal"
-		android:layout_width="match_parent"
-		android:layout_height="3dp"
-		android:visibility="gone" />
+	<!-- Discreet, draggable, semi-transparent corner button to exit fullscreen -->
+	<com.google.android.material.card.MaterialCardView
+		android:id="@+id/btnExitFullscreenFloating"
+		android:layout_width="40dp"
+		android:layout_height="40dp"
+		android:layout_gravity="bottom|end"
+		android:layout_margin="16dp"
+		android:alpha="0.58"
+		android:clickable="true"
+		android:contentDescription="@string/pulse_fullscreen_exit"
+		android:focusable="true"
+		android:visibility="gone"
+		app:cardBackgroundColor="#D9081421"
+		app:cardCornerRadius="20dp"
+		app:cardElevation="8dp"
+		app:strokeColor="#00E5A3"
+		app:strokeWidth="1.5dp">
 
-	<WebView
-		android:id="@+id/pulseWebView"
-		android:layout_width="match_parent"
-		android:layout_height="0dp"
-		android:layout_weight="1" />
+		<TextView
+			android:layout_width="match_parent"
+			android:layout_height="match_parent"
+			android:gravity="center"
+			android:text="✕"
+			android:textColor="#00E5A3"
+			android:textSize="16sp"
+			android:textStyle="bold" />
+	</com.google.android.material.card.MaterialCardView>
 
-</LinearLayout>
+</FrameLayout>

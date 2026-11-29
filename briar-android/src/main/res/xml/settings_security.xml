@@ -3,12 +3,32 @@
 	xmlns:app="http://schemas.android.com/apk/res-auto"
 	xmlns:tools="http://schemas.android.com/tools">
 
+	<ListPreference
+		android:defaultValue="password"
+		android:entries="@array/pref_startup_unlock_entries"
+		android:entryValues="@array/pref_startup_unlock_values"
+		android:key="pref_key_startup_unlock_mode"
+		android:persistent="false"
+		android:summary="@string/pref_startup_unlock_summary_password"
+		android:title="@string/pref_startup_unlock_title"
+		app:iconSpaceReserved="false"
+		app:singleLineTitle="false" />
+
 	<SwitchPreferenceCompat
 		android:defaultValue="false"
 		android:key="pref_key_block_screenshots"
 		android:persistent="false"
 		android:summary="@string/pref_block_screenshots_summary"
 		android:title="@string/pref_block_screenshots_title"
+		app:iconSpaceReserved="false"
+		app:singleLineTitle="false" />
+
+	<SwitchPreferenceCompat
+		android:defaultValue="true"
+		android:key="pref_key_adguard_dns"
+		android:persistent="false"
+		android:summary="@string/pref_adguard_dns_summary"
+		android:title="@string/pref_adguard_dns_title"
 		app:iconSpaceReserved="false"
 		app:singleLineTitle="false" />
 

@@ -140,8 +140,10 @@ class KeyAgreementConnector {
 
 		if (!transports.isEmpty()) {
 			byte[] commitment = remotePayload.getCommitment();
-			connectionChooser.submit(new ReadableTask(new ConnectorTask(
-					transports, commitment)));
+			for (Pair<DuplexPlugin, BdfList> pair : transports) {
+				connectionChooser.submit(new ReadableTask(new ConnectorTask(
+						java.util.Collections.singletonList(pair), commitment)));
+			}
 		}
 
 		// Get chosen connection

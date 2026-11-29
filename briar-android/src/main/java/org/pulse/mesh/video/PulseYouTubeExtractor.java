@@ -9,9 +9,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -26,7 +24,8 @@ import okhttp3.ResponseBody;
 
 /**
  * Lightweight client-side YouTube InnerTube extractor (zero external transcoding servers).
- * Resolves adaptive video + Opus audio formats and applies {@link YouTubeStreamSelector}.
+ * Resolves adaptive video (AV1 / VP9 / AVC1-SD) + Opus audio formats across resilient
+ * InnerTube client profiles and applies {@link YouTubeStreamSelector}.
  */
 public class PulseYouTubeExtractor {
 
@@ -35,6 +34,36 @@ public class PulseYouTubeExtractor {
 	private static final Pattern WATCH_V = Pattern.compile("[?&]v=([a-zA-Z0-9_-]{11})");
 	private static final Pattern PATH_ID = Pattern.compile("/(?:shorts|embed|live)/([a-zA-Z0-9_-]{11})");
 	private static final ObjectMapper MAPPER = new ObjectMapper();
+
+	private static final class ClientProfile {
+		final String clientJson;
+		final String userAgent;
+
+		ClientProfile(String clientJson, String userAgent) {
+			this.clientJson = clientJson;
+			this.userAgent = userAgent;
+		}
+	}
+
+	private static final ClientProfile[] PROFILES = {
+			new ClientProfile(
+					"\"clientName\":\"ANDROID_VR\",\"clientVersion\":\"1.60.19\","
+							+ "\"deviceMake\":\"Oculus\",\"deviceModel\":\"Quest 3\","
+							+ "\"androidSdkVersion\":32,\"osName\":\"Android\",\"osVersion\":\"12L\",\"hl\":\"es\"",
+					"com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+			),
+			new ClientProfile(
+					"\"clientName\":\"IOS\",\"clientVersion\":\"19.45.4\","
+							+ "\"deviceMake\":\"Apple\",\"deviceModel\":\"iPhone16,2\","
+							+ "\"osName\":\"iPhone\",\"osVersion\":\"18.1.0.22B83\",\"hl\":\"es\"",
+					"com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)"
+			),
+			new ClientProfile(
+					"\"clientName\":\"ANDROID\",\"clientVersion\":\"19.44.38\","
+							+ "\"androidSdkVersion\":34,\"hl\":\"es\"",
+					"com.google.android.youtube/19.44.38 (Linux; U; Android 14) gzip"
+			)
+	};
 
 	public static final class ExtractionResult {
 		public final String videoId;
@@ -83,48 +112,68 @@ public class PulseYouTubeExtractor {
 
 	public ExtractionResult extract(String videoId, PulseMultipathRouter router,
 			boolean singleBluetoothOnly, long raidSpeedBps) throws IOException {
-		String jsonReq = "{\"context\":{\"client\":{\"clientName\":\"ANDROID\","
-				+ "\"clientVersion\":\"19.29.37\",\"androidSdkVersion\":33,\"hl\":\"es\"}},"
-				+ "\"videoId\":\"" + videoId + "\"}";
-
 		OkHttpClient client = buildClient(router);
-		Request req = new Request.Builder()
-				.url(INNERTUBE_PLAYER_URL)
-				.header("User-Agent", "com.google.android.youtube/19.29.37 (Linux; U; Android 13) gzip")
-				.header("Content-Type", "application/json")
-				.post(RequestBody.create(jsonReq.getBytes(StandardCharsets.UTF_8),
-						MediaType.parse("application/json")))
-				.build();
+		IOException lastError = null;
+		ExtractionResult fallbackResult = null;
 
-		try (Response resp = client.newCall(req).execute()) {
-			ResponseBody body = resp.body();
-			if (body == null) throw new IOException("Empty InnerTube response");
-			JsonNode root = MAPPER.readTree(body.string());
-			String title = root.path("videoDetails").path("title").asText(videoId);
-			JsonNode streaming = root.path("streamingData");
-			String hlsUrl = streaming.hasNonNull("hlsManifestUrl")
-					? streaming.get("hlsManifestUrl").asText() : null;
+		for (ClientProfile profile : PROFILES) {
+			String jsonReq = "{\"context\":{\"client\":{" + profile.clientJson + "}},"
+					+ "\"videoId\":\"" + videoId + "\","
+					+ "\"contentCheckOk\":true,\"racyCheckOk\":true}";
+			Request req = new Request.Builder()
+					.url(INNERTUBE_PLAYER_URL)
+					.header("User-Agent", profile.userAgent)
+					.header("Content-Type", "application/json")
+					.post(RequestBody.create(jsonReq.getBytes(StandardCharsets.UTF_8),
+							MediaType.parse("application/json")))
+					.build();
 
-			List<YouTubeStreamSelector.MediaFormat> formats = new ArrayList<>();
-			JsonNode adaptive = streaming.path("adaptiveFormats");
-			if (adaptive.isArray()) {
-				for (JsonNode n : adaptive) {
-					String url = n.path("url").asText("");
-					if (url.isEmpty()) continue;
-					int itag = n.path("itag").asInt(0);
-					String mime = n.path("mimeType").asText("");
-					String codec = parseCodecFromMime(mime);
-					int height = n.path("height").asInt(0);
-					int bitrate = n.path("bitrate").asInt(0);
-					boolean audioOnly = mime.startsWith("audio/");
-					formats.add(new YouTubeStreamSelector.MediaFormat(
-							itag, url, mime, codec, height, bitrate, audioOnly));
+			try (Response resp = client.newCall(req).execute()) {
+				ResponseBody body = resp.body();
+				if (body == null) continue;
+				JsonNode root = MAPPER.readTree(body.string());
+				String title = root.path("videoDetails").path("title").asText(videoId);
+				JsonNode streaming = root.path("streamingData");
+				String hlsUrl = streaming.hasNonNull("hlsManifestUrl")
+						? streaming.get("hlsManifestUrl").asText() : null;
+
+				List<YouTubeStreamSelector.MediaFormat> formats = new ArrayList<>();
+				collectFormats(streaming.path("adaptiveFormats"), formats);
+				collectFormats(streaming.path("formats"), formats);
+
+				YouTubeStreamSelector.SelectedStreams selected =
+						YouTubeStreamSelector.selectBestPair(formats, singleBluetoothOnly, raidSpeedBps);
+				ExtractionResult candidate = new ExtractionResult(videoId, title, selected, hlsUrl);
+				if (selected.video != null || hlsUrl != null) {
+					return candidate;
 				}
+				if (fallbackResult == null) {
+					fallbackResult = candidate;
+				}
+			} catch (IOException e) {
+				lastError = e;
 			}
+		}
 
-			YouTubeStreamSelector.SelectedStreams selected =
-					YouTubeStreamSelector.selectBestPair(formats, singleBluetoothOnly, raidSpeedBps);
-			return new ExtractionResult(videoId, title, selected, hlsUrl);
+		if (fallbackResult != null) return fallbackResult;
+		if (lastError != null) throw lastError;
+		throw new IOException("Unable to extract streams for " + videoId);
+	}
+
+	private static void collectFormats(JsonNode arr,
+			List<YouTubeStreamSelector.MediaFormat> out) {
+		if (!arr.isArray()) return;
+		for (JsonNode n : arr) {
+			String url = n.path("url").asText("");
+			if (url.isEmpty()) continue;
+			int itag = n.path("itag").asInt(0);
+			String mime = n.path("mimeType").asText("");
+			String codec = parseCodecFromMime(mime);
+			int height = n.path("height").asInt(0);
+			int bitrate = n.path("bitrate").asInt(0);
+			boolean audioOnly = mime.startsWith("audio/");
+			out.add(new YouTubeStreamSelector.MediaFormat(
+					itag, url, mime, codec, height, bitrate, audioOnly));
 		}
 	}
 
@@ -134,10 +183,7 @@ public class PulseYouTubeExtractor {
 			return router.createTunnelClientForPeer(
 					PulseMultipathRouter.selectPeerForChunk(gateways, 0));
 		}
-		return new OkHttpClient.Builder()
-				.connectTimeout(15, TimeUnit.SECONDS)
-				.readTimeout(20, TimeUnit.SECONDS)
-				.build();
+		return router.getDirectClient();
 	}
 
 	public static String parseCodecFromMime(String mimeType) {

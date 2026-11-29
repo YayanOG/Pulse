@@ -8,6 +8,7 @@ import org.briarproject.bramble.api.lifecycle.IoExecutor;
 import org.briarproject.briar.android.viewmodel.LiveEvent;
 import org.briarproject.briar.android.viewmodel.MutableLiveEvent;
 import org.briarproject.nullsafety.NotNullByDefault;
+import org.pulse.mesh.security.PulseAutoUnlockManager;
 
 import java.util.concurrent.Executor;
 
@@ -23,14 +24,17 @@ public class ChangePasswordViewModel extends ViewModel {
 	private final AccountManager accountManager;
 	private final Executor ioExecutor;
 	private final PasswordStrengthEstimator strengthEstimator;
+	private final PulseAutoUnlockManager autoUnlockManager;
 
 	@Inject
 	ChangePasswordViewModel(AccountManager accountManager,
 			@IoExecutor Executor ioExecutor,
-			PasswordStrengthEstimator strengthEstimator) {
+			PasswordStrengthEstimator strengthEstimator,
+			PulseAutoUnlockManager autoUnlockManager) {
 		this.accountManager = accountManager;
 		this.ioExecutor = ioExecutor;
 		this.strengthEstimator = strengthEstimator;
+		this.autoUnlockManager = autoUnlockManager;
 	}
 
 	float estimatePasswordStrength(String password) {
@@ -43,6 +47,7 @@ public class ChangePasswordViewModel extends ViewModel {
 		ioExecutor.execute(() -> {
 			try {
 				accountManager.changePassword(oldPassword, newPassword);
+				autoUnlockManager.onSessionUnlocked(newPassword);
 				result.postEvent(SUCCESS);
 			} catch (DecryptionException e) {
 				result.postEvent(e.getDecryptionResult());

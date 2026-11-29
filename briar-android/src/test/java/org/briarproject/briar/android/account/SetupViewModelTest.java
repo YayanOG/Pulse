@@ -13,6 +13,7 @@ import org.jmock.Expectations;
 import org.jmock.imposters.ByteBuddyClassImposteriser;
 import org.junit.Rule;
 import org.junit.Test;
+import org.pulse.mesh.security.PulseAutoUnlockManager;
 
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule;
 
@@ -35,6 +36,7 @@ public class SetupViewModelTest extends BrambleMockTestCase {
 	private final Context appContext;
 	private final AccountManager accountManager;
 	private final DozeHelper dozeHelper;
+	private final PulseAutoUnlockManager autoUnlockManager;
 
 	public SetupViewModelTest() {
 		context.setImposteriser(ByteBuddyClassImposteriser.INSTANCE);
@@ -42,6 +44,7 @@ public class SetupViewModelTest extends BrambleMockTestCase {
 		appContext = context.mock(Context.class);
 		accountManager = context.mock(AccountManager.class);
 		dozeHelper = context.mock(DozeHelper.class);
+		autoUnlockManager = context.mock(PulseAutoUnlockManager.class);
 	}
 
 	@Test
@@ -57,13 +60,15 @@ public class SetupViewModelTest extends BrambleMockTestCase {
 			// Create the account
 			oneOf(accountManager).createAccount(authorName, password);
 			will(returnValue(true));
+			oneOf(autoUnlockManager).onSessionUnlocked(password);
 		}});
 
 		SetupViewModel viewModel = new SetupViewModel(app,
 				accountManager,
 				new ImmediateExecutor(),
 				context.mock(PasswordStrengthEstimator.class),
-				dozeHelper);
+				dozeHelper,
+				autoUnlockManager);
 
 		viewModel.setAuthorName(authorName);
 		viewModel.setPassword(password);
