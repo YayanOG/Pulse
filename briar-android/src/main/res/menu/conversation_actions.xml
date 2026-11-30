@@ -4,6 +4,18 @@
 	xmlns:tools="http://schemas.android.com/tools">
 
 	<item
+		android:id="@+id/action_walkie_talkie"
+		android:icon="@drawable/ic_pulse_mic"
+		android:title="@string/pulse_walkie_title"
+		app:showAsAction="always" />
+
+	<item
+		android:id="@+id/action_send_video"
+		android:icon="@drawable/ic_pulse_videocam"
+		android:title="@string/pulse_send_video"
+		app:showAsAction="ifRoom" />
+
+	<item
 		android:id="@+id/action_introduction"
 		android:enabled="false"
 		android:icon="@drawable/introduction_white"

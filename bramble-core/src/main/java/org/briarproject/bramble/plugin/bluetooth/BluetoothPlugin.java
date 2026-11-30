@@ -19,4 +19,6 @@ public interface BluetoothPlugin extends DuplexPlugin {
 	DuplexTransportConnection discoverAndConnectForSetup(String uuid);
 
 	void stopDiscoverAndConnect();
+
+	void onBluetoothPermissionGranted();
 }

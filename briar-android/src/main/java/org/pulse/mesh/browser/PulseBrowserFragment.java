@@ -3,6 +3,7 @@ package org.pulse.mesh.browser;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -32,6 +33,8 @@ import com.google.android.material.button.MaterialButton;
 import com.google.android.material.card.MaterialCardView;
 import com.google.android.material.chip.Chip;
 import com.google.android.material.chip.ChipGroup;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.snackbar.Snackbar;
 import com.google.android.material.switchmaterial.SwitchMaterial;
 
 import org.briarproject.briar.R;
@@ -52,6 +55,7 @@ import org.pulse.mesh.video.PulseVideoEngine;
 import org.pulse.mesh.video.PulseYouTubeExtractor;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -59,7 +63,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import javax.annotation.Nullable;
 import javax.inject.Inject;
@@ -77,13 +83,13 @@ import androidx.webkit.ProxyController;
 import androidx.webkit.WebViewFeature;
 
 /**
- * Main "Pulse Red / Navegador" screen featuring:
+ * Main "Pulse Red / Navegador" screen v1.1.0 featuring:
  * - Live Mesh Network Monitor (normal phones vs community servers, link type, RAID speed, share toggle)
- * - Loopback HTTP/HTTPS Proxy (127.0.0.1) via androidx.webkit.ProxyController so Chromium navigates
- *   seamlessly over Bluetooth/Wi-Fi Direct tunnels even with Wi-Fi & Mobile Data disabled
- * - 3-Layer Ad/Tracker Shield: AdGuard DNS (DoH + fallback) + 10,700+ local filter domains + CSS/JS cosmetic filter
- * - 3 Modes: Escudo Estándar, Ahorro Malla (tap-to-load images), Lectura Pura (Brotli/Zstd + Jsoup)
- * - Adaptive YouTube (AV1/VP9/AVC1-SD + Opus), Live TV HLS (.m3u8) SD selector & social autoplay guard
+ * - Persistent Multiplexed Loopback Proxy (127.0.0.1) via androidx.webkit.ProxyController
+ *   with Classic EDR RFCOMM priority, Deflate tunnel compression, HTTP Keep-Alive & local disk cache
+ * - 3-Layer Ad/Tracker Shield: AdGuard DNS + 10,700+ local domains + cosmetic CSS/JS
+ * - Local Bookmarks / Favorites bar + Offline WebArchive (.mht) saving (zero background traffic)
+ * - Rotation-safe WebView & HTML5 Fullscreen video preservation (never reloads or returns to home)
  */
 @MethodsNotNullByDefault
 @ParametersNotNullByDefault
@@ -93,6 +99,9 @@ public class PulseBrowserFragment extends BaseFragment
 	public static final String TAG = PulseBrowserFragment.class.getName();
 	private static final String LOG_TAG = "PulseBrowser";
 	private static final int REQ_MESH_PERMISSIONS = 4401;
+	private static final String STATE_WEBVIEW = "pulse_wv_state";
+	private static final String STATE_URL = "pulse_wv_url";
+	private static final String STATE_TITLE = "pulse_wv_title";
 
 	@Inject
 	PulseMultipathRouter router;
@@ -110,6 +119,8 @@ public class PulseBrowserFragment extends BaseFragment
 	PulseVideoEngine videoEngine;
 	@Inject
 	PulseDtnManager dtnManager;
+	@Inject
+	PulseBookmarkManager bookmarkManager;
 
 	private TextView tvMeshNodes;
 	private TextView tvMeshLinkType;
@@ -120,9 +131,13 @@ public class PulseBrowserFragment extends BaseFragment
 	private View cardMeshMonitor;
 	private View barBrowserNav;
 	private View rowBrowserModes;
+	private View rowBrowserFavorites;
+	private ChipGroup chipGroupFavorites;
 	private MaterialButton btnBack;
 	private MaterialButton btnForward;
 	private MaterialButton btnReload;
+	private MaterialButton btnBookmark;
+	private MaterialButton btnBookmarks;
 	private MaterialButton btnFullscreen;
 	private MaterialButton btnAdaptiveVideo;
 	private Chip chipAdGuardDns;
@@ -138,7 +153,19 @@ public class PulseBrowserFragment extends BaseFragment
 	private boolean adaptiveVideoWasVisible = false;
 	@Nullable
 	private volatile String currentMainPageHost;
-	private final ExecutorService bgExecutor = Executors.newCachedThreadPool();
+	@Nullable
+	private volatile String currentPageUrl;
+	@Nullable
+	private volatile String currentPageTitle;
+
+	private final ExecutorService bgExecutor = new ThreadPoolExecutor(
+			1, 8, 30L, TimeUnit.SECONDS, new SynchronousQueue<>(),
+			r -> {
+				Thread t = new Thread(r, "PulseBrowserBg");
+				t.setDaemon(true);
+				return t;
+			},
+			new ThreadPoolExecutor.CallerRunsPolicy());
 
 	private final OnBackPressedCallback webViewBackCallback = new OnBackPressedCallback(false) {
 		@Override
@@ -185,6 +212,8 @@ public class PulseBrowserFragment extends BaseFragment
 		cardMeshMonitor = view.findViewById(R.id.cardMeshMonitor);
 		barBrowserNav = view.findViewById(R.id.barBrowserNav);
 		rowBrowserModes = view.findViewById(R.id.rowBrowserModes);
+		rowBrowserFavorites = view.findViewById(R.id.rowBrowserFavorites);
+		chipGroupFavorites = view.findViewById(R.id.chipGroupFavorites);
 		tvMeshNodes = view.findViewById(R.id.tvMeshNodes);
 		tvMeshLinkType = view.findViewById(R.id.tvMeshLinkType);
 		tvRaidSpeed = view.findViewById(R.id.tvRaidSpeed);
@@ -194,6 +223,8 @@ public class PulseBrowserFragment extends BaseFragment
 		btnBack = view.findViewById(R.id.btnBrowserBack);
 		btnForward = view.findViewById(R.id.btnBrowserForward);
 		btnReload = view.findViewById(R.id.btnBrowserReload);
+		btnBookmark = view.findViewById(R.id.btnBrowserBookmark);
+		btnBookmarks = view.findViewById(R.id.btnBrowserBookmarks);
 		btnFullscreen = view.findViewById(R.id.btnBrowserFullscreen);
 		btnAdaptiveVideo = view.findViewById(R.id.btnAdaptiveVideo);
 		chipAdGuardDns = view.findViewById(R.id.chipAdGuardDns);
@@ -257,6 +288,9 @@ public class PulseBrowserFragment extends BaseFragment
 			}
 		});
 
+		btnBookmark.setOnClickListener(v -> toggleCurrentBookmark());
+		btnBookmarks.setOnClickListener(v -> showBookmarksDialog());
+
 		chipGroup.setOnCheckedStateChangeListener((group, checkedIds) -> {
 			if (checkedIds.isEmpty()) return;
 			int id = checkedIds.get(0);
@@ -289,10 +323,56 @@ public class PulseBrowserFragment extends BaseFragment
 
 		configureLocalLoopbackProxy();
 		configureWebView();
+
+		boolean restored = false;
+		if (savedInstanceState != null) {
+			Bundle wvBundle = savedInstanceState.getBundle(STATE_WEBVIEW);
+			String savedUrl = savedInstanceState.getString(STATE_URL);
+			currentPageTitle = savedInstanceState.getString(STATE_TITLE);
+			if (wvBundle != null && webView.restoreState(wvBundle) != null) {
+				restored = true;
+				if (savedUrl != null && !savedUrl.startsWith("about:")) {
+					currentPageUrl = savedUrl;
+					etBrowserUrl.setText(savedUrl);
+					currentMainPageHost = PulseShieldEngine.extractHost(savedUrl);
+				}
+			}
+		}
+		if (!restored) {
+			loadWelcomeHomePage();
+		}
+
 		updateNavButtons();
+		updateBookmarkStar();
+		refreshQuickFavoritesBar();
 		updateShieldBadge();
-		loadWelcomeHomePage();
 		requestMeshPermissionsIfNeeded();
+	}
+
+	@Override
+	public void onSaveInstanceState(@NonNull Bundle outState) {
+		super.onSaveInstanceState(outState);
+		if (webView != null) {
+			Bundle wvState = new Bundle();
+			webView.saveState(wvState);
+			outState.putBundle(STATE_WEBVIEW, wvState);
+			if (currentPageUrl != null) {
+				outState.putString(STATE_URL, currentPageUrl);
+			}
+			if (currentPageTitle != null) {
+				outState.putString(STATE_TITLE, currentPageTitle);
+			}
+		}
+	}
+
+	@Override
+	public void onConfigurationChanged(@NonNull Configuration newConfig) {
+		super.onConfigurationChanged(newConfig);
+		// Keep WebView instance, page URL, video playback and fullscreen intact across rotation!
+		if (isFullscreen || customVideoView != null) {
+			hideSystemBars();
+			btnExitFullscreenFloating.post(this::clampFloatingExitButton);
+		}
 	}
 
 	private void configureLocalLoopbackProxy() {
@@ -325,11 +405,21 @@ public class PulseBrowserFragment extends BaseFragment
 		s.setSupportZoom(true);
 		s.setBuiltInZoomControls(true);
 		s.setDisplayZoomControls(false);
+		s.setCacheMode(WebSettings.LOAD_DEFAULT);
+		s.setAllowFileAccess(false);
 		s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
 		CookieManager.getInstance().setAcceptCookie(true);
 		CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false);
 
 		webView.setWebChromeClient(new WebChromeClient() {
+			@Override
+			public void onReceivedTitle(WebView view, String title) {
+				super.onReceivedTitle(view, title);
+				if (title != null && !title.trim().isEmpty()) {
+					currentPageTitle = title.trim();
+				}
+			}
+
 			@Override
 			public void onProgressChanged(WebView view, int newProgress) {
 				if (!isAdded()) return;
@@ -383,6 +473,7 @@ public class PulseBrowserFragment extends BaseFragment
 				if (!raw.startsWith("http://") && !raw.startsWith("https://")) {
 					return true;
 				}
+				webView.getSettings().setAllowFileAccess(false);
 				String clean = shieldEngine.sanitizeUrl(raw);
 				if (shieldEngine.shouldBlockRequest(clean, currentMainPageHost, true)) {
 					updateShieldBadge();
@@ -400,11 +491,13 @@ public class PulseBrowserFragment extends BaseFragment
 				super.doUpdateVisitedHistory(view, url, isReload);
 				if (!isAdded()) return;
 				if (url != null && !url.startsWith("about:") && !url.startsWith("data:")
-						&& !url.startsWith("http://127.0.0.1")) {
+						&& !url.startsWith("http://127.0.0.1") && !url.startsWith("file://")) {
+					currentPageUrl = url;
 					etBrowserUrl.setText(url);
 					currentMainPageHost = PulseShieldEngine.extractHost(url);
 				}
 				updateNavButtons();
+				updateBookmarkStar();
 				updateVideoActionVisibility(url);
 			}
 
@@ -414,6 +507,7 @@ public class PulseBrowserFragment extends BaseFragment
 				if (!isAdded()) return;
 				injectShieldAndModeScripts(view, url);
 				updateNavButtons();
+				updateBookmarkStar();
 				updateShieldBadge();
 			}
 
@@ -422,12 +516,17 @@ public class PulseBrowserFragment extends BaseFragment
 				super.onPageFinished(view, url);
 				if (!isAdded()) return;
 				if (url != null && !url.startsWith("about:") && !url.startsWith("data:")
-						&& !url.startsWith("http://127.0.0.1")) {
+						&& !url.startsWith("http://127.0.0.1") && !url.startsWith("file://")) {
+					currentPageUrl = url;
 					etBrowserUrl.setText(url);
 					currentMainPageHost = PulseShieldEngine.extractHost(url);
 				}
+				if (view.getTitle() != null && !view.getTitle().trim().isEmpty()) {
+					currentPageTitle = view.getTitle().trim();
+				}
 				injectShieldAndModeScripts(view, url);
 				updateNavButtons();
+				updateBookmarkStar();
 				updateVideoActionVisibility(url);
 				updateShieldBadge();
 			}
@@ -438,6 +537,7 @@ public class PulseBrowserFragment extends BaseFragment
 				String url = request.getUrl().toString();
 				boolean isMain = request.isForMainFrame();
 				if (url.startsWith("about:") || url.startsWith("data:")
+						|| url.startsWith("file://")
 						|| url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost")) {
 					return super.shouldInterceptRequest(view, request);
 				}
@@ -453,12 +553,10 @@ public class PulseBrowserFragment extends BaseFragment
 					currentMainPageHost = PulseShieldEngine.extractHost(cleanUrl);
 				}
 
-				// Layer 2: Local Shield Engine subresource & popup ad filter
 				if (shieldEngine.shouldBlockRequest(cleanUrl, currentMainPageHost, isMain)) {
 					return shieldEngine.createBlockedResponse(cleanUrl, acceptHeader);
 				}
 
-				// MESH_SAVER: Block automatic heavy video downloads and defer images to tap-to-load boxes
 				if (shieldEngine.shouldBlockHeavyMediaInMeshSaver(cleanUrl, acceptHeader, isMain)) {
 					return shieldEngine.createBlockedResponse(cleanUrl, "text/plain");
 				}
@@ -473,7 +571,6 @@ public class PulseBrowserFragment extends BaseFragment
 							new ByteArrayInputStream(PulseShieldEngine.createImagePlaceholderSvgBytes()));
 				}
 
-				// Route HLS (.m3u8) live TV playlists through local SD selector proxy
 				if (PulseHlsInterceptor.isHlsPlaylistUrl(cleanUrl)) {
 					try {
 						PulseLocalMediaServer srv = videoEngine.getOrStartMediaServer();
@@ -504,7 +601,6 @@ public class PulseBrowserFragment extends BaseFragment
 					}
 				}
 
-				// PURE_READER Mode (Brotli/Zstd + Jsoup ultra-clean text extraction)
 				if (isMain && shieldEngine.getMode() == PulseShieldEngine.ShieldMode.PURE_READER) {
 					try {
 						Map<String, String> headers = reqHeaders != null
@@ -521,15 +617,201 @@ public class PulseBrowserFragment extends BaseFragment
 					}
 				}
 
-				// Standard & non-deferred Mesh Saver traffic flows natively through Chromium ->
-				// PulseLocalHttpProxy (127.0.0.1) -> AdGuard DNS / PulseMultipathRouter blind tunnels!
 				return super.shouldInterceptRequest(view, request);
 			}
 		});
 	}
 
+	private @Nullable String getActiveNavigableUrl() {
+		String candidate = currentPageUrl;
+		if ((candidate == null || candidate.isEmpty()) && etBrowserUrl != null) {
+			candidate = etBrowserUrl.getText().toString().trim();
+		}
+		if (candidate == null) return null;
+		candidate = candidate.trim();
+		if (candidate.startsWith("http://") || candidate.startsWith("https://")) {
+			return candidate;
+		}
+		return null;
+	}
+
+	private void toggleCurrentBookmark() {
+		String url = getActiveNavigableUrl();
+		if (url == null) {
+			Toast.makeText(requireContext(), R.string.pulse_bookmark_invalid_url, Toast.LENGTH_SHORT).show();
+			return;
+		}
+		if (bookmarkManager.isBookmarked(url)) {
+			bookmarkManager.removeBookmark(url);
+			updateBookmarkStar();
+			refreshQuickFavoritesBar();
+			Toast.makeText(requireContext(), R.string.pulse_bookmark_removed, Toast.LENGTH_SHORT).show();
+		} else {
+			String title = currentPageTitle != null && !currentPageTitle.isEmpty()
+					? currentPageTitle : url;
+			bookmarkManager.addOrUpdateBookmark(title, url);
+			updateBookmarkStar();
+			refreshQuickFavoritesBar();
+			Snackbar.make(webView, R.string.pulse_bookmark_added, Snackbar.LENGTH_LONG)
+					.setAction(R.string.pulse_bookmark_save_offline, v -> saveCurrentPageOffline(url, title))
+					.show();
+		}
+	}
+
+	private void saveCurrentPageOffline(String url, @Nullable String title) {
+		if (!isAdded() || webView == null) return;
+		File target = bookmarkManager.createTargetArchiveFile(url);
+		webView.saveWebArchive(target.getAbsolutePath(), false, savedPath -> {
+			if (!isAdded()) return;
+			if (savedPath != null && new File(savedPath).exists()) {
+				long bytes = new File(savedPath).length();
+				bookmarkManager.attachOfflineArchive(title, url, savedPath, bytes);
+				refreshQuickFavoritesBar();
+				String sizeStr = Formatter.formatShortFileSize(requireContext(), bytes);
+				Toast.makeText(requireContext(),
+						getString(R.string.pulse_bookmark_offline_saved, sizeStr),
+						Toast.LENGTH_LONG).show();
+			} else {
+				Toast.makeText(requireContext(), R.string.pulse_bookmark_offline_error,
+						Toast.LENGTH_SHORT).show();
+			}
+		});
+	}
+
+	private void updateBookmarkStar() {
+		if (!isAdded() || btnBookmark == null) return;
+		String url = getActiveNavigableUrl();
+		boolean saved = url != null && bookmarkManager.isBookmarked(url);
+		btnBookmark.setText(saved ? "★" : "☆");
+	}
+
+	private void refreshQuickFavoritesBar() {
+		if (!isAdded() || rowBrowserFavorites == null || chipGroupFavorites == null) return;
+		List<PulseBookmarkManager.BookmarkItem> list = bookmarkManager.getBookmarks();
+		chipGroupFavorites.removeAllViews();
+		if (list.isEmpty()) {
+			rowBrowserFavorites.setVisibility(View.GONE);
+			return;
+		}
+		rowBrowserFavorites.setVisibility(isFullscreen ? View.GONE : View.VISIBLE);
+		int count = Math.min(8, list.size());
+		for (int i = 0; i < count; i++) {
+			PulseBookmarkManager.BookmarkItem item = list.get(i);
+			Chip chip = new Chip(requireContext());
+			String label = item.title;
+			if (label.length() > 22) label = label.substring(0, 21) + "…";
+			if (item.offlineArchivePath != null && new File(item.offlineArchivePath).exists()) {
+				label = "📥 " + label;
+			}
+			chip.setText(label);
+			chip.setTextSize(11f);
+			chip.setOnClickListener(v -> openBookmarkSmart(item));
+			chip.setOnLongClickListener(v -> {
+				showBookmarkItemActions(item);
+				return true;
+			});
+			chipGroupFavorites.addView(chip);
+		}
+	}
+
+	private void openBookmarkSmart(PulseBookmarkManager.BookmarkItem item) {
+		boolean hasNet = !router.getInternetGateways().isEmpty()
+				|| communityServerManager.hasSystemInternetUplink();
+		if (!hasNet && item.offlineArchivePath != null) {
+			openOfflineArchive(item);
+		} else {
+			navigateTo(item.url);
+		}
+	}
+
+	private void openOfflineArchive(PulseBookmarkManager.BookmarkItem item) {
+		if (item.offlineArchivePath == null) return;
+		File f = new File(item.offlineArchivePath);
+		if (!f.exists() || !bookmarkManager.isInternalOfflineArchive(f)) {
+			Toast.makeText(requireContext(), R.string.pulse_bookmark_offline_missing,
+					Toast.LENGTH_SHORT).show();
+			return;
+		}
+		webView.getSettings().setAllowFileAccess(true);
+		currentPageUrl = item.url;
+		currentPageTitle = item.title;
+		etBrowserUrl.setText(item.url);
+		webView.loadUrl("file://" + f.getAbsolutePath());
+		updateBookmarkStar();
+	}
+
+	private void showBookmarksDialog() {
+		List<PulseBookmarkManager.BookmarkItem> list = bookmarkManager.getBookmarks();
+		String activeUrl = getActiveNavigableUrl();
+		if (list.isEmpty() && activeUrl == null) {
+			Toast.makeText(requireContext(), R.string.pulse_bookmarks_empty, Toast.LENGTH_SHORT).show();
+			return;
+		}
+		List<String> labels = new ArrayList<>();
+		final boolean hasSaveCurrentOption = activeUrl != null;
+		if (hasSaveCurrentOption) {
+			labels.add("📥 " + getString(R.string.pulse_bookmark_save_current_offline));
+		}
+		for (PulseBookmarkManager.BookmarkItem item : list) {
+			String suffix = "";
+			if (item.offlineArchivePath != null && new File(item.offlineArchivePath).exists()) {
+				suffix = " [Offline " + Formatter.formatShortFileSize(
+						requireContext(), new File(item.offlineArchivePath).length()) + "]";
+			}
+			labels.add("★ " + item.title + suffix);
+		}
+		new MaterialAlertDialogBuilder(requireContext())
+				.setTitle(R.string.pulse_bookmarks_title)
+				.setItems(labels.toArray(new String[0]), (d, which) -> {
+					if (hasSaveCurrentOption && which == 0) {
+						saveCurrentPageOffline(activeUrl, currentPageTitle);
+						return;
+					}
+					int idx = hasSaveCurrentOption ? which - 1 : which;
+					if (idx >= 0 && idx < list.size()) {
+						showBookmarkItemActions(list.get(idx));
+					}
+				})
+				.setNegativeButton(android.R.string.cancel, null)
+				.show();
+	}
+
+	private void showBookmarkItemActions(PulseBookmarkManager.BookmarkItem item) {
+		List<String> actions = new ArrayList<>();
+		actions.add(getString(R.string.pulse_bookmark_open_online));
+		boolean hasOffline = item.offlineArchivePath != null
+				&& new File(item.offlineArchivePath).exists();
+		if (hasOffline) {
+			actions.add(getString(R.string.pulse_bookmark_open_offline));
+		}
+		String activeUrl = getActiveNavigableUrl();
+		if (item.url.equals(activeUrl)) {
+			actions.add(getString(R.string.pulse_bookmark_save_offline));
+		}
+		actions.add(getString(R.string.pulse_bookmark_delete));
+
+		new MaterialAlertDialogBuilder(requireContext())
+				.setTitle(item.title)
+				.setItems(actions.toArray(new String[0]), (d, which) -> {
+					String picked = actions.get(which);
+					if (picked.equals(getString(R.string.pulse_bookmark_open_online))) {
+						navigateTo(item.url);
+					} else if (picked.equals(getString(R.string.pulse_bookmark_open_offline))) {
+						openOfflineArchive(item);
+					} else if (picked.equals(getString(R.string.pulse_bookmark_save_offline))) {
+						saveCurrentPageOffline(item.url, currentPageTitle);
+					} else if (picked.equals(getString(R.string.pulse_bookmark_delete))) {
+						bookmarkManager.removeBookmark(item.url);
+						updateBookmarkStar();
+						refreshQuickFavoritesBar();
+					}
+				})
+				.show();
+	}
+
 	private void injectShieldAndModeScripts(WebView view, @Nullable String url) {
-		if (url == null || url.startsWith("about:") || url.startsWith("http://127.0.0.1")) {
+		if (url == null || url.startsWith("about:") || url.startsWith("file://")
+				|| url.startsWith("http://127.0.0.1")) {
 			return;
 		}
 		if (shieldEngine.getMode() != PulseShieldEngine.ShieldMode.PURE_READER) {
@@ -590,6 +872,31 @@ public class PulseBrowserFragment extends BaseFragment
 		});
 	}
 
+	private void clampFloatingExitButton() {
+		View parent = (View) btnExitFullscreenFloating.getParent();
+		if (parent == null) return;
+		float maxDx = Math.max(0f, parent.getWidth() - btnExitFullscreenFloating.getWidth());
+		float maxDy = Math.max(0f, parent.getHeight() - btnExitFullscreenFloating.getHeight());
+		btnExitFullscreenFloating.setTranslationX(
+				Math.max(-maxDx, Math.min(0f, btnExitFullscreenFloating.getTranslationX())));
+		btnExitFullscreenFloating.setTranslationY(
+				Math.max(-maxDy, Math.min(0f, btnExitFullscreenFloating.getTranslationY())));
+	}
+
+	private void hideSystemBars() {
+		if (!isAdded()) return;
+		if (getActivity() instanceof AppCompatActivity) {
+			ActionBar ab = ((AppCompatActivity) getActivity()).getSupportActionBar();
+			if (ab != null) ab.hide();
+		}
+		Window window = requireActivity().getWindow();
+		WindowInsetsControllerCompat controller =
+				WindowCompat.getInsetsController(window, window.getDecorView());
+		controller.setSystemBarsBehavior(
+				WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+		controller.hide(WindowInsetsCompat.Type.systemBars());
+	}
+
 	private void enterFullscreen(boolean fromHtml5Video) {
 		if (!isAdded()) return;
 		if (!isFullscreen) {
@@ -598,18 +905,9 @@ public class PulseBrowserFragment extends BaseFragment
 			cardMeshMonitor.setVisibility(View.GONE);
 			barBrowserNav.setVisibility(View.GONE);
 			rowBrowserModes.setVisibility(View.GONE);
+			rowBrowserFavorites.setVisibility(View.GONE);
 			btnAdaptiveVideo.setVisibility(View.GONE);
-
-			if (getActivity() instanceof AppCompatActivity) {
-				ActionBar ab = ((AppCompatActivity) getActivity()).getSupportActionBar();
-				if (ab != null) ab.hide();
-			}
-			Window window = requireActivity().getWindow();
-			WindowInsetsControllerCompat controller =
-					WindowCompat.getInsetsController(window, window.getDecorView());
-			controller.setSystemBarsBehavior(
-					WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-			controller.hide(WindowInsetsCompat.Type.systemBars());
+			hideSystemBars();
 		}
 		if (fromHtml5Video) {
 			fullscreenVideoContainer.setVisibility(View.VISIBLE);
@@ -639,6 +937,8 @@ public class PulseBrowserFragment extends BaseFragment
 		cardMeshMonitor.setVisibility(View.VISIBLE);
 		barBrowserNav.setVisibility(View.VISIBLE);
 		rowBrowserModes.setVisibility(View.VISIBLE);
+		rowBrowserFavorites.setVisibility(
+				bookmarkManager.getBookmarkCount() > 0 ? View.VISIBLE : View.GONE);
 		btnAdaptiveVideo.setVisibility(adaptiveVideoWasVisible ? View.VISIBLE : View.GONE);
 
 		if (isAdded()) {
@@ -675,13 +975,22 @@ public class PulseBrowserFragment extends BaseFragment
 				trimmed = "https://duckduckgo.com/?q=" + Uri.encode(trimmed);
 			}
 		}
+		webView.getSettings().setAllowFileAccess(false);
 		String clean = shieldEngine.sanitizeUrl(trimmed);
+		currentPageUrl = clean;
 		etBrowserUrl.setText(clean);
 		currentMainPageHost = PulseShieldEngine.extractHost(clean);
+		updateBookmarkStar();
 		updateVideoActionVisibility(clean);
 
 		if (router.getInternetGateways().isEmpty()
 				&& !communityServerManager.hasSystemInternetUplink()) {
+			PulseBookmarkManager.BookmarkItem bm = bookmarkManager.getBookmark(clean);
+			if (bm != null && bm.offlineArchivePath != null
+					&& new File(bm.offlineArchivePath).exists()) {
+				openOfflineArchive(bm);
+				return;
+			}
 			dtnManager.enqueueDeferredRequest(clean);
 			Toast.makeText(requireContext(), R.string.pulse_dtn_queued, Toast.LENGTH_LONG).show();
 			return;
@@ -721,13 +1030,13 @@ public class PulseBrowserFragment extends BaseFragment
 				+ "padding:20px;margin:0;} h2{color:#00E5A3;margin-top:0;}"
 				+ ".card{background:#101E2B;border:1px solid #18364A;border-radius:12px;"
 				+ "padding:14px;margin-bottom:12px;} b{color:#00B4D8;}</style></head><body>"
-				+ "<h2>Pulse Red / Navegador Blindado v1.0.1</h2>"
-				+ "<div class='card'><b>RAID Multipath Mesh (BLE L2CAP + RFCOMM + Wi-Fi Direct):</b> "
-				+ "Descubre nodos cercanos sin emparejar y enruta el navegador por proxy local 127.0.0.1 con túneles TLS ciegos.</div>"
+				+ "<h2>Pulse Red / Navegador Blindado v1.1.0</h2>"
+				+ "<div class='card'><b>Turbo Bluetooth Classic EDR + Multiplexado:</b> "
+				+ "Prioriza RFCOMM EDR con compresión Deflate, HTTP Keep-Alive, ventanas de flujo y caché local en disco.</div>"
+				+ "<div class='card'><b>Favoritos y Copias Offline (☆):</b> "
+				+ "Guarda tus páginas favoritas sin consumo en segundo plano y consérvalas offline cuando no tengas cobertura.</div>"
 				+ "<div class='card'><b>Escudo 3 Capas + AdGuard DNS (DoH):</b> "
-				+ "AdGuard DNS (dns.adguard-dns.com) + 10,700+ dominios locales + filtrado cosmético CSS/JS.</div>"
-				+ "<div class='card'><b>Ahorro Malla y Video Adaptativo:</b> "
-				+ "Bloquea imágenes pesadas (toca un recuadro para cargarla), prioriza AV1/VP9 + Opus y pista SD en .m3u8.</div>"
+				+ "AdGuard DNS + 10,700+ dominios locales + filtrado cosmético CSS/JS y video adaptativo sin cortes al girar.</div>"
 				+ "</body></html>";
 		webView.loadDataWithBaseURL("about:blank", html, "text/html", "utf-8", null);
 	}
@@ -750,17 +1059,21 @@ public class PulseBrowserFragment extends BaseFragment
 		if (chipAdGuardDns != null) {
 			chipAdGuardDns.setChecked(adGuardDnsResolver.isEnabled());
 		}
+		meshCoordinator.setMeshUiActive(true);
 		router.addStatusListener(this);
 		shieldEngine.addListener(this);
 		updateShieldBadge();
+		refreshQuickFavoritesBar();
 	}
 
 	@Override
 	public void onStop() {
 		super.onStop();
-		if (isFullscreen || customVideoView != null) {
+		boolean changingConfigs = isAdded() && requireActivity().isChangingConfigurations();
+		if (!changingConfigs && (isFullscreen || customVideoView != null)) {
 			exitFullscreen();
 		}
+		meshCoordinator.setMeshUiActive(false);
 		router.removeStatusListener(this);
 		shieldEngine.removeListener(this);
 	}
@@ -773,6 +1086,12 @@ public class PulseBrowserFragment extends BaseFragment
 		super.onDestroyView();
 		webViewBackCallback.setEnabled(false);
 		webView.destroy();
+	}
+
+	@Override
+	public void onDestroy() {
+		super.onDestroy();
+		bgExecutor.shutdownNow();
 	}
 
 	@Override

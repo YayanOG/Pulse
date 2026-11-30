@@ -6,7 +6,10 @@ import org.pulse.mesh.community.CommunityServerManager;
 import org.pulse.mesh.community.PrivateNetworkFirewall;
 import org.pulse.mesh.net.AdGuardDnsResolver;
 import org.pulse.mesh.net.PulseMultipathRouter;
+import org.pulse.mesh.settings.PulsePreferences;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
@@ -23,9 +26,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 
@@ -33,13 +40,12 @@ import javax.inject.Singleton;
  * Loopback-only (127.0.0.1:<port>) HTTP/1.1 & HTTPS CONNECT proxy for Chromium WebView
  * configured via {@code androidx.webkit.ProxyController}.
  *
- * Solves two critical problems simultaneously:
- * 1. When the client phone has NO Wi-Fi or mobile data, Chromium routes all HTTP/HTTPS
- *    requests (including TLS 1.3 handshakes, cookies, redirects, POST, fetch/XHR) to
- *    127.0.0.1:<port> instead of failing with ERR_INTERNET_DISCONNECTED, and this proxy
- *    forwards them over {@link PulseMultipathRouter} Bluetooth/Wi-Fi Direct blind tunnels.
- * 2. Enforces {@link PulseShieldEngine} domain/URL blocking AND {@link AdGuardDnsResolver}
- *    DNS filtering at the socket/tunnel layer for both direct and mesh traffic.
+ * v1.1.0 Optimizations:
+ * - 32 KB buffered I/O (eliminates 1-byte header read syscalls)
+ * - HTTP/1.1 Keep-Alive connection reuse on local proxy client sockets
+ * - Bluetooth concurrency semaphore (prevents saturating half-duplex RFCOMM/BLE links)
+ * - Local disk response cache ({@link PulseProxyDiskCache}) before hitting mesh tunnels
+ * - Fast direct AdGuard DNS path whenever the device itself has internet uplink
  */
 @Singleton
 public class PulseLocalHttpProxy implements Closeable {
@@ -50,9 +56,20 @@ public class PulseLocalHttpProxy implements Closeable {
 	private final CommunityServerManager communityServerManager;
 	private final PulseShieldEngine shieldEngine;
 	private final AdGuardDnsResolver adGuardDns;
+	private final PulseProxyDiskCache diskCache;
+	private final PulsePreferences pulsePreferences;
 	private final PrivateNetworkFirewall localGuard = new PrivateNetworkFirewall();
-	private final ExecutorService executor = Executors.newCachedThreadPool();
+	private final ExecutorService executor = new ThreadPoolExecutor(
+			4, 48, 30L, TimeUnit.SECONDS, new SynchronousQueue<>(),
+			r -> {
+				Thread t = new Thread(r, "PulseProxyWorker");
+				t.setDaemon(true);
+				return t;
+			},
+			new ThreadPoolExecutor.CallerRunsPolicy());
 	private final AtomicBoolean running = new AtomicBoolean(false);
+	private final Object btConcurrencyLock = new Object();
+	private volatile int btActiveStreams = 0;
 
 	private volatile ServerSocket serverSocket;
 	private volatile int listeningPort = 0;
@@ -62,11 +79,15 @@ public class PulseLocalHttpProxy implements Closeable {
 			PulseMultipathRouter router,
 			CommunityServerManager communityServerManager,
 			PulseShieldEngine shieldEngine,
-			AdGuardDnsResolver adGuardDns) {
+			AdGuardDnsResolver adGuardDns,
+			PulseProxyDiskCache diskCache,
+			PulsePreferences pulsePreferences) {
 		this.router = router;
 		this.communityServerManager = communityServerManager;
 		this.shieldEngine = shieldEngine;
 		this.adGuardDns = adGuardDns;
+		this.diskCache = diskCache;
+		this.pulsePreferences = pulsePreferences;
 	}
 
 	public synchronized int startIfNeeded() throws IOException {
@@ -100,43 +121,45 @@ public class PulseLocalHttpProxy implements Closeable {
 
 	private void handleClient(Socket client) {
 		try {
-			client.setSoTimeout(30_000);
+			client.setSoTimeout(60_000);
 			client.setTcpNoDelay(true);
-			InputStream in = client.getInputStream();
-			OutputStream out = client.getOutputStream();
+			BufferedInputStream in = new BufferedInputStream(client.getInputStream(), 32_768);
+			BufferedOutputStream out = new BufferedOutputStream(client.getOutputStream(), 32_768);
 
-			byte[] headerBytes = readHttpHeaderBlock(in);
-			if (headerBytes.length == 0) {
-				closeQuietly(client);
-				return;
-			}
-			String headerStr = new String(headerBytes, StandardCharsets.ISO_8859_1);
-			int lineEnd = headerStr.indexOf("\r\n");
-			if (lineEnd <= 0) {
-				closeQuietly(client);
-				return;
-			}
-			String requestLine = headerStr.substring(0, lineEnd);
-			String[] parts = requestLine.split(" ");
-			if (parts.length < 2) {
-				closeQuietly(client);
-				return;
-			}
-			String method = parts[0].trim().toUpperCase(Locale.US);
-			String target = parts[1].trim();
+			while (running.get() && !client.isClosed()) {
+				byte[] headerBytes = readHttpHeaderBlock(in);
+				if (headerBytes.length == 0) {
+					break;
+				}
+				String headerStr = new String(headerBytes, StandardCharsets.ISO_8859_1);
+				int lineEnd = headerStr.indexOf("\r\n");
+				if (lineEnd <= 0) {
+					break;
+				}
+				String requestLine = headerStr.substring(0, lineEnd);
+				String[] parts = requestLine.split(" ");
+				if (parts.length < 2) {
+					break;
+				}
+				String method = parts[0].trim().toUpperCase(Locale.US);
+				String target = parts[1].trim();
 
-			if ("CONNECT".equals(method)) {
-				handleHttpsConnect(client, in, out, target);
-			} else {
-				handlePlainHttp(client, in, out, method, target, headerStr, headerBytes);
+				if ("CONNECT".equals(method)) {
+					handleHttpsConnect(client, in, out, target);
+					break;
+				} else {
+					boolean keepAlive = handlePlainHttp(in, out, method, target, headerStr);
+					if (!keepAlive) break;
+				}
 			}
-		} catch (Exception e) {
+		} catch (Exception ignored) {
+		} finally {
 			closeQuietly(client);
 		}
 	}
 
 	private void handleHttpsConnect(Socket client, InputStream clientIn,
-			OutputStream clientOut, String authority) throws IOException {
+			OutputStream clientOut, String authority) {
 		String host = authority;
 		int port = 443;
 		int colon = authority.lastIndexOf(':');
@@ -153,8 +176,7 @@ public class PulseLocalHttpProxy implements Closeable {
 
 		// Layer 2: Local domain shield check
 		if (shieldEngine.shouldBlockHost(host)) {
-			writeSimpleResponse(clientOut, "403 Forbidden", "Blocked by Pulse Shield");
-			closeQuietly(client);
+			writeSimpleResponse(clientOut, "403 Forbidden", "Blocked by Pulse Shield", true);
 			return;
 		}
 
@@ -162,13 +184,18 @@ public class PulseLocalHttpProxy implements Closeable {
 		try {
 			localGuard.validateHostAndPort(host, port);
 		} catch (SecurityException se) {
-			writeSimpleResponse(clientOut, "403 Forbidden", "Blocked by LAN Firewall");
-			closeQuietly(client);
+			writeSimpleResponse(clientOut, "403 Forbidden", "Blocked by LAN Firewall", true);
 			return;
 		}
 
+		boolean acquiredBtSlot = false;
 		Socket upstream = null;
 		try {
+			boolean viaBtOnly = shouldThrottleForBluetooth();
+			if (viaBtOnly) {
+				acquireBtStreamSlot();
+				acquiredBtSlot = true;
+			}
 			upstream = openUpstreamSocket(host, port);
 			upstream.setTcpNoDelay(true);
 			clientOut.write("HTTP/1.1 200 Connection Established\r\n\r\n"
@@ -182,70 +209,108 @@ public class PulseLocalHttpProxy implements Closeable {
 			executor.execute(() -> {
 				try {
 					pipeStream(clientIn, upOut);
-				} finally {
-					closeQuietly(upRef);
+					try {
+						upRef.shutdownOutput();
+					} catch (Exception ignored) {
+					}
+				} catch (Exception ignored) {
 				}
 			});
 			pipeStream(upIn, clientOut);
 		} catch (AdGuardDnsResolver.AdGuardBlockedException dnsBlocked) {
-			writeSimpleResponse(clientOut, "403 Forbidden", "Blocked by AdGuard DNS");
+			writeSimpleResponse(clientOut, "403 Forbidden", "Blocked by AdGuard DNS", true);
 		} catch (IOException connectErr) {
-			writeSimpleResponse(clientOut, "502 Bad Gateway", connectErr.getMessage());
+			writeSimpleResponse(clientOut, "502 Bad Gateway", connectErr.getMessage(), true);
 		} finally {
 			closeQuietly(upstream);
 			closeQuietly(client);
+			if (acquiredBtSlot) {
+				releaseBtStreamSlot();
+			}
 		}
 	}
 
-	private void handlePlainHttp(Socket client, InputStream clientIn, OutputStream clientOut,
-			String method, String targetUrl, String headerStr, byte[] rawHeaderBytes)
-			throws IOException {
+	/**
+	 * Handles a plain HTTP request on a potentially kept-alive local client socket.
+	 * Returns true if the local client connection can stay open for the next Keep-Alive request.
+	 */
+	private boolean handlePlainHttp(InputStream clientIn, OutputStream clientOut,
+			String method, String targetUrl, String headerStr) {
 		try {
 			String cleanUrl = shieldEngine.sanitizeUrl(targetUrl);
 			if (shieldEngine.shouldBlockRequest(cleanUrl, false)) {
-				writeSimpleResponse(clientOut, "204 No Content", "");
-				closeQuietly(client);
-				return;
+				writeSimpleResponse(clientOut, "204 No Content", "", false);
+				return isKeepAliveRequested(headerStr);
 			}
 			URI uri = URI.create(targetUrl);
 			String host = uri.getHost();
 			int port = uri.getPort() > 0 ? uri.getPort() : 80;
 			if (host == null) {
-				writeSimpleResponse(clientOut, "400 Bad Request", "Missing host");
-				closeQuietly(client);
-				return;
+				writeSimpleResponse(clientOut, "400 Bad Request", "Missing host", true);
+				return false;
 			}
 			localGuard.validateHostAndPort(host, port);
 
 			if (shieldEngine.shouldBlockHost(host)) {
-				writeSimpleResponse(clientOut, "204 No Content", "");
-				closeQuietly(client);
-				return;
+				writeSimpleResponse(clientOut, "204 No Content", "", false);
+				return isKeepAliveRequested(headerStr);
 			}
 
-			// Fast multipath RAID path for cacheable/rangeable GET without body when mesh is active
 			boolean hasGateways = !router.getInternetGateways().isEmpty();
 			boolean hasLocalNet = communityServerManager.hasSystemInternetUplink();
-			if ("GET".equals(method) && hasGateways && !hasLocalNet) {
-				Map<String, String> headers = parseHeaders(headerStr);
-				PulseMultipathRouter.HttpFetchResult res = router.fetchUrl(cleanUrl, headers, true);
-				byte[] body = res.readAllBytes();
-				StringBuilder respHdr = new StringBuilder();
-				respHdr.append("HTTP/1.1 ").append(res.statusCode).append(" OK\r\n");
-				respHdr.append("Content-Type: ").append(res.contentType).append("\r\n");
-				if (!res.contentEncoding.isEmpty()) {
-					respHdr.append("Content-Encoding: ").append(res.contentEncoding).append("\r\n");
+			boolean wantKeepAlive = isKeepAliveRequested(headerStr);
+
+			// 1. Fast Disk Cache hit for GET without request body
+			if ("GET".equals(method)) {
+				boolean offlineFallback = !hasLocalNet && !hasGateways;
+				PulseProxyDiskCache.CacheEntry cached = diskCache.get(cleanUrl, offlineFallback);
+				if (cached != null) {
+					StringBuilder respHdr = new StringBuilder();
+					respHdr.append("HTTP/1.1 ").append(cached.statusCode).append(" OK\r\n");
+					respHdr.append("Content-Type: ").append(cached.contentType).append("\r\n");
+					if (!cached.contentEncoding.isEmpty()) {
+						respHdr.append("Content-Encoding: ").append(cached.contentEncoding).append("\r\n");
+					}
+					respHdr.append("X-Pulse-Cache: HIT\r\n");
+					respHdr.append("Content-Length: ").append(cached.body.length).append("\r\n");
+					respHdr.append("Connection: ").append(wantKeepAlive ? "keep-alive" : "close").append("\r\n\r\n");
+					clientOut.write(respHdr.toString().getBytes(StandardCharsets.ISO_8859_1));
+					clientOut.write(cached.body);
+					clientOut.flush();
+					return wantKeepAlive;
 				}
-				respHdr.append("Content-Length: ").append(body.length).append("\r\n");
-				respHdr.append("Connection: close\r\n\r\n");
-				clientOut.write(respHdr.toString().getBytes(StandardCharsets.ISO_8859_1));
-				clientOut.write(body);
-				clientOut.flush();
-				closeQuietly(client);
-				return;
 			}
 
-			// Raw HTTP socket/tunnel forwarding (preserves POST bodies, Set-Cookie, 301/302!)
+			// 2. Mesh HTTP GET path (supports Keep-Alive back to WebView + disk caching)
+			if ("GET".equals(method) && hasGateways && !hasLocalNet) {
+				boolean viaBtOnly = shouldThrottleForBluetooth();
+				if (viaBtOnly) acquireBtStreamSlot();
+				try {
+					Map<String, String> headers = parseHeaders(headerStr);
+					PulseMultipathRouter.HttpFetchResult res = router.fetchUrl(cleanUrl, headers, true);
+					byte[] body = res.readAllBytes();
+					if (res.statusCode == 200) {
+						diskCache.put(cleanUrl, res.statusCode, res.contentType,
+								res.contentEncoding, res.etag, res.cacheControl, body);
+					}
+					StringBuilder respHdr = new StringBuilder();
+					respHdr.append("HTTP/1.1 ").append(res.statusCode).append(" OK\r\n");
+					respHdr.append("Content-Type: ").append(res.contentType).append("\r\n");
+					if (!res.contentEncoding.isEmpty()) {
+						respHdr.append("Content-Encoding: ").append(res.contentEncoding).append("\r\n");
+					}
+					respHdr.append("Content-Length: ").append(body.length).append("\r\n");
+					respHdr.append("Connection: ").append(wantKeepAlive ? "keep-alive" : "close").append("\r\n\r\n");
+					clientOut.write(respHdr.toString().getBytes(StandardCharsets.ISO_8859_1));
+					clientOut.write(body);
+					clientOut.flush();
+					return wantKeepAlive;
+				} finally {
+					if (viaBtOnly) releaseBtStreamSlot();
+				}
+			}
+
+			// 3. Raw HTTP socket/tunnel forwarding (preserves POST bodies, Set-Cookie, 301/302!)
 			try (Socket upstream = openUpstreamSocket(host, port)) {
 				String relativePath = uri.getRawPath();
 				if (relativePath == null || relativePath.isEmpty()) relativePath = "/";
@@ -253,24 +318,70 @@ public class PulseLocalHttpProxy implements Closeable {
 
 				int firstCrLf = headerStr.indexOf("\r\n");
 				String restHeaders = headerStr.substring(firstCrLf + 2)
-						.replace("Proxy-Connection: keep-alive\r\n", "")
-						.replace("proxy-connection: keep-alive\r\n", "");
-				String rewrittenHeader = method + " " + relativePath + " HTTP/1.1\r\n" + restHeaders;
+						.replaceAll("(?i)Proxy-Connection:[^\\r\\n]*\\r\\n", "")
+						.replaceAll("(?i)Connection:[^\\r\\n]*\\r\\n", "");
+				if (!restHeaders.endsWith("\r\n\r\n")) {
+					restHeaders = restHeaders.replaceAll("\\r\\n$", "") + "\r\n";
+				} else {
+					restHeaders = restHeaders.substring(0, restHeaders.length() - 2);
+				}
+				String rewrittenHeader = method + " " + relativePath + " HTTP/1.1\r\n"
+						+ restHeaders + "Connection: close\r\n\r\n";
 
 				OutputStream upOut = upstream.getOutputStream();
 				InputStream upIn = upstream.getInputStream();
 				upOut.write(rewrittenHeader.getBytes(StandardCharsets.ISO_8859_1));
+				int contentLen = parseContentLength(headerStr);
+				if (contentLen > 0) {
+					copyFixedBytes(clientIn, upOut, contentLen);
+				}
 				upOut.flush();
-
-				executor.execute(() -> pipeStream(clientIn, upOut));
+				try {
+					upstream.shutdownOutput();
+				} catch (Exception ignored) {
+				}
 				pipeStream(upIn, clientOut);
+				return false;
 			}
 		} catch (AdGuardDnsResolver.AdGuardBlockedException dnsBlocked) {
-			writeSimpleResponse(clientOut, "403 Forbidden", "Blocked by AdGuard DNS");
+			writeSimpleResponse(clientOut, "403 Forbidden", "Blocked by AdGuard DNS", true);
+			return false;
 		} catch (Exception e) {
-			writeSimpleResponse(clientOut, "502 Bad Gateway", e.getMessage());
-		} finally {
-			closeQuietly(client);
+			writeSimpleResponse(clientOut, "502 Bad Gateway", e.getMessage(), true);
+			return false;
+		}
+	}
+
+	private boolean shouldThrottleForBluetooth() {
+		if (communityServerManager.hasSystemInternetUplink()) return false;
+		PulseMultipathRouter.MeshStatusSnapshot snap = router.getStatusSnapshot();
+		return snap.linkSummary == PulseMultipathRouter.ActiveLinkSummary.BLUETOOTH_ONLY;
+	}
+
+	private void acquireBtStreamSlot() throws IOException {
+		int limit = pulsePreferences.getBtMaxConcurrentStreams();
+		synchronized (btConcurrencyLock) {
+			long deadline = System.currentTimeMillis() + 25_000L;
+			while (btActiveStreams >= limit) {
+				long rem = deadline - System.currentTimeMillis();
+				if (rem <= 0) {
+					throw new IOException("Bluetooth stream concurrency queue timeout");
+				}
+				try {
+					btConcurrencyLock.wait(Math.min(500L, rem));
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					throw new IOException("Interrupted waiting for BT slot", e);
+				}
+			}
+			btActiveStreams++;
+		}
+	}
+
+	private void releaseBtStreamSlot() {
+		synchronized (btConcurrencyLock) {
+			btActiveStreams = Math.max(0, btActiveStreams - 1);
+			btConcurrencyLock.notifyAll();
 		}
 	}
 
@@ -278,19 +389,11 @@ public class PulseLocalHttpProxy implements Closeable {
 		boolean hasGateways = !router.getInternetGateways().isEmpty();
 		boolean hasLocalInternet = communityServerManager.hasSystemInternetUplink();
 
-		// Prefer mesh tunnel whenever client is offline OR connected to a mesh gateway while not sharing its own uplink
-		if (hasGateways && (!hasLocalInternet || !communityServerManager.isShareInternetEnabled())) {
-			try {
-				return router.openMultipathTunnelSocket(host, port, 15_000);
-			} catch (IOException meshErr) {
-				if (!hasLocalInternet) throw meshErr;
-			}
+		// When phone has direct internet, NEVER bottleneck it through a slow Bluetooth peer!
+		if (!hasLocalInternet && hasGateways) {
+			return router.openMultipathTunnelSocket(host, port, 15_000);
 		}
-
 		if (!hasLocalInternet) {
-			if (hasGateways) {
-				return router.openMultipathTunnelSocket(host, port, 15_000);
-			}
 			throw new IOException("Offline and no Pulse mesh gateways connected");
 		}
 
@@ -304,7 +407,7 @@ public class PulseLocalHttpProxy implements Closeable {
 			Socket s = new Socket();
 			try {
 				s.connect(new InetSocketAddress(addr, port), 10_000);
-				s.setSoTimeout(30_000);
+				s.setSoTimeout(45_000);
 				return s;
 			} catch (IOException e) {
 				lastErr = e;
@@ -313,6 +416,39 @@ public class PulseLocalHttpProxy implements Closeable {
 		}
 		if (lastErr != null) throw lastErr;
 		throw new IOException("Unable to connect to " + host + ":" + port);
+	}
+
+	private static boolean isKeepAliveRequested(String headerStr) {
+		String lower = headerStr.toLowerCase(Locale.US);
+		if (lower.contains("connection: close") || lower.contains("proxy-connection: close")) {
+			return false;
+		}
+		return lower.contains("http/1.1");
+	}
+
+	private static int parseContentLength(String headerStr) {
+		for (String line : headerStr.split("\r\n")) {
+			int colon = line.indexOf(':');
+			if (colon > 0 && line.substring(0, colon).trim().equalsIgnoreCase("Content-Length")) {
+				try {
+					return Integer.parseInt(line.substring(colon + 1).trim());
+				} catch (NumberFormatException ignored) {
+				}
+			}
+		}
+		return 0;
+	}
+
+	private static void copyFixedBytes(InputStream in, OutputStream out, int remaining)
+			throws IOException {
+		byte[] buf = new byte[16_384];
+		int left = remaining;
+		while (left > 0) {
+			int n = in.read(buf, 0, Math.min(buf.length, left));
+			if (n == -1) break;
+			out.write(buf, 0, n);
+			left -= n;
+		}
 	}
 
 	private static byte[] readHttpHeaderBlock(InputStream in) throws IOException {
@@ -358,13 +494,14 @@ public class PulseLocalHttpProxy implements Closeable {
 		}
 	}
 
-	private static void writeSimpleResponse(OutputStream out, String status, String msg) {
+	private static void writeSimpleResponse(OutputStream out, String status, String msg,
+			boolean closeConnection) {
 		try {
 			byte[] body = (msg == null ? "" : msg).getBytes(StandardCharsets.UTF_8);
 			String hdr = "HTTP/1.1 " + status + "\r\n"
 					+ "Content-Type: text/plain; charset=utf-8\r\n"
 					+ "Content-Length: " + body.length + "\r\n"
-					+ "Connection: close\r\n\r\n";
+					+ "Connection: " + (closeConnection ? "close" : "keep-alive") + "\r\n\r\n";
 			out.write(hdr.getBytes(StandardCharsets.ISO_8859_1));
 			if (body.length > 0) out.write(body);
 			out.flush();

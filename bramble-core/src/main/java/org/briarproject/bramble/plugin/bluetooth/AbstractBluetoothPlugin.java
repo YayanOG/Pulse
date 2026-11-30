@@ -187,22 +187,38 @@ abstract class AbstractBluetoothPlugin<S, SS> implements BluetoothPlugin,
 				DEFAULT_PREF_PLUGIN_ENABLE);
 		everConnected.set(settings.getBoolean(PREF_EVER_CONNECTED,
 				DEFAULT_PREF_EVER_CONNECTED));
-		// disable plugin, if conditions for enabling are not met
-		if (enabledByUser && !isBluetoothAccessible()) {
-			enabledByUser = false;
-			settings.putBoolean(PREF_PLUGIN_ENABLE, false);
-			callback.mergeSettings(settings);
-		}
-		state.setStarted(enabledByUser);
+		// Keep user preference intact if Bluetooth permissions are not yet granted;
+		// only keep runtime state disabled until permission is granted.
+		boolean runtimeEnabled = enabledByUser && isBluetoothAccessible();
+		state.setStarted(runtimeEnabled);
 		try {
 			initialiseAdapter();
 		} catch (IOException e) {
 			throw new PluginException(e);
 		}
-		if (enabledByUser) {
-			updateProperties();
-			if (isAdapterEnabled()) bind();
+		// Always ensure PROP_UUID is generated & persisted even before adapter/BT is enabled
+		// so contacts added over any transport always receive our Bluetooth UUID.
+		updateProperties();
+		if (runtimeEnabled && isAdapterEnabled()) {
+			bind();
 		}
+	}
+
+	@Override
+	public void onBluetoothPermissionGranted() {
+		ioExecutor.execute(() -> {
+			Settings settings = callback.getSettings();
+			boolean enabledByUser = settings.getBoolean(PREF_PLUGIN_ENABLE,
+					DEFAULT_PREF_PLUGIN_ENABLE);
+			if (!enabledByUser || !isBluetoothAccessible()) return;
+			SS ss = state.setEnabledByUser(true);
+			if (ss != null) tryToClose(ss);
+			updateProperties();
+			if (getState() == INACTIVE && isAdapterEnabled()) {
+				LOG.info("Bluetooth permission granted, binding server socket");
+				bind();
+			}
+		});
 	}
 
 	private void bind() {
@@ -583,6 +599,7 @@ abstract class AbstractBluetoothPlugin<S, SS> implements BluetoothPlugin,
 			DuplexTransportConnection conn = acceptConnection(ss);
 			if (LOG.isLoggable(INFO)) LOG.info(ID + ": Incoming connection");
 			connectionLimiter.connectionOpened(conn);
+			setEverConnected();
 			return new KeyAgreementConnection(conn, ID);
 		}
 

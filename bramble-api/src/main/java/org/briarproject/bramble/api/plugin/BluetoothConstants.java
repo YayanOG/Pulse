@@ -15,7 +15,7 @@ public interface BluetoothConstants {
 	String PREF_EVER_CONNECTED = "everConnected";
 
 	// Default values for local settings
-	boolean DEFAULT_PREF_PLUGIN_ENABLE = false;
+	boolean DEFAULT_PREF_PLUGIN_ENABLE = true;
 	boolean DEFAULT_PREF_ADDRESS_IS_REFLECTED = false;
 	boolean DEFAULT_PREF_EVER_CONNECTED = false;
 }

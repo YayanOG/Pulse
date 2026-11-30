@@ -31,7 +31,9 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.annotation.Nullable;
@@ -73,8 +75,18 @@ public class PulseWifiDirectTransport {
 	private final String localNodeId;
 	private final TunnelAcceptedListener listener;
 	private final AtomicBoolean running = new AtomicBoolean(false);
+	private final AtomicBoolean pausedForBriar = new AtomicBoolean(false);
 	private final AtomicBoolean p2pInitialized = new AtomicBoolean(false);
-	private final ExecutorService executor = Executors.newCachedThreadPool();
+	private volatile PulseBatteryManager.PowerTier powerTier =
+			PulseBatteryManager.PowerTier.LOW_POWER_BACKGROUND;
+	private final ExecutorService executor = new ThreadPoolExecutor(
+			1, 16, 30L, TimeUnit.SECONDS, new SynchronousQueue<>(),
+			r -> {
+				Thread t = new Thread(r, "PulseWifiP2P");
+				t.setDaemon(true);
+				return t;
+			},
+			new ThreadPoolExecutor.CallerRunsPolicy());
 	private final String localAuthToken;
 	private final Map<String, DiscoveredP2pPeer> discoveredPeers = new ConcurrentHashMap<>();
 
@@ -144,19 +156,53 @@ public class PulseWifiDirectTransport {
 		// Bind TCP listener synchronously FIRST so listeningPort > 0 before DNS-SD registration!
 		bindServerSocketSync();
 		registerP2pReceiver();
-		initOrRefreshWifiP2p(true);
+		if (!pausedForBriar.get() && shouldRunP2pDiscovery()) {
+			initOrRefreshWifiP2p(true);
+		}
 	}
 
 	public void ensureActive(int updatedFlags) {
 		boolean flagsChanged = this.advertisedFlags != updatedFlags;
 		this.advertisedFlags = updatedFlags;
-		if (!running.get()) return;
+		if (!running.get() || pausedForBriar.get()) return;
 		if (serverSocket == null || serverSocket.isClosed()) {
 			bindServerSocketSync();
 		}
-		if (!p2pInitialized.get() || flagsChanged) {
+		if (shouldRunP2pDiscovery() && (!p2pInitialized.get() || flagsChanged)) {
 			initOrRefreshWifiP2p(flagsChanged);
 		}
+	}
+
+	public void setPowerTier(PulseBatteryManager.PowerTier tier) {
+		if (tier == null || this.powerTier == tier) return;
+		this.powerTier = tier;
+		if (!running.get() || pausedForBriar.get()) return;
+		if (shouldRunP2pDiscovery() && !p2pInitialized.get()) {
+			initOrRefreshWifiP2p(false);
+		}
+	}
+
+	public void setPausedForBriarHandshake(boolean paused) {
+		boolean changed = pausedForBriar.getAndSet(paused) != paused;
+		if (!changed) return;
+		if (paused) {
+			try {
+				if (p2pManager != null && channel != null && hasP2pPermission()) {
+					p2pManager.clearServiceRequests(channel, null);
+					p2pManager.stopPeerDiscovery(channel, null);
+				}
+			} catch (Exception ignored) {
+			}
+			p2pInitialized.set(false);
+		} else if (running.get() && shouldRunP2pDiscovery()) {
+			initOrRefreshWifiP2p(false);
+		}
+	}
+
+	private boolean shouldRunP2pDiscovery() {
+		boolean isBase = (advertisedFlags & (PulseTunnelProtocol.NODE_TYPE_COMMUNITY_GATEWAY
+				| PulseTunnelProtocol.FLAG_INTERNET_UPLINK)) != 0;
+		return isBase || powerTier != PulseBatteryManager.PowerTier.LOW_POWER_BACKGROUND;
 	}
 
 	public void stop() {
@@ -190,6 +236,12 @@ public class PulseWifiDirectTransport {
 						executor.execute(() -> handleIncomingSocket(s));
 					} catch (IOException e) {
 						if (!running.get()) break;
+						try {
+							Thread.sleep(500);
+						} catch (InterruptedException ie) {
+							Thread.currentThread().interrupt();
+							break;
+						}
 					}
 				}
 			});

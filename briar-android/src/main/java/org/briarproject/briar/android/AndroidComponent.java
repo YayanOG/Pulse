@@ -81,19 +81,28 @@ import org.briarproject.briar.api.privategroup.PrivateGroupFactory;
 import org.briarproject.briar.api.privategroup.PrivateGroupManager;
 import org.briarproject.briar.api.privategroup.invitation.GroupInvitationFactory;
 import org.briarproject.briar.api.privategroup.invitation.GroupInvitationManager;
+import org.briarproject.briar.api.pulse.PulseCapabilityManager;
+import org.briarproject.briar.api.pulse.PulseMediaManager;
+import org.briarproject.briar.api.pulse.PulseVoiceSyncClient;
 import org.briarproject.briar.api.test.TestDataCreator;
 import org.briarproject.onionwrapper.CircumventionProvider;
 import org.briarproject.onionwrapper.LocationUtils;
+import org.pulse.mesh.browser.PulseBookmarkManager;
 import org.pulse.mesh.browser.PulseLocalHttpProxy;
+import org.pulse.mesh.browser.PulseProxyDiskCache;
 import org.pulse.mesh.browser.PulseShieldEngine;
 import org.pulse.mesh.community.CommunityServerManager;
 import org.pulse.mesh.net.AdGuardDnsResolver;
+import org.pulse.mesh.net.PulseBatteryManager;
 import org.pulse.mesh.net.PulseDtnManager;
 import org.pulse.mesh.net.PulseMeshCoordinator;
 import org.pulse.mesh.net.PulseMultipathRouter;
 import org.pulse.mesh.security.PulseAutoUnlockManager;
 import org.pulse.mesh.security.ScreenshotSecurityManager;
+import org.pulse.mesh.settings.PulsePreferences;
+import org.pulse.mesh.settings.PulseSettingsFragment;
 import org.pulse.mesh.video.PulseVideoEngine;
+import org.pulse.mesh.voice.PulseVoiceSessionManager;
 
 import java.util.concurrent.Executor;
 
@@ -243,11 +252,29 @@ public interface AndroidComponent
 
 	PulseMeshCoordinator pulseMeshCoordinator();
 
+	PulseCapabilityManager pulseCapabilityManager();
+
+	PulseMediaManager pulseMediaManager();
+
+	PulseVoiceSyncClient pulseVoiceSyncClient();
+
+	PulsePreferences pulsePreferences();
+
+	PulseBatteryManager pulseBatteryManager();
+
+	PulseBookmarkManager pulseBookmarkManager();
+
+	PulseProxyDiskCache pulseProxyDiskCache();
+
+	PulseVoiceSessionManager pulseVoiceSessionManager();
+
 	void inject(SignInReminderReceiver briarService);
 
 	void inject(BriarService briarService);
 
 	void inject(NotificationCleanupService notificationCleanupService);
+
+	void inject(PulseSettingsFragment pulseSettingsFragment);
 
 	void inject(EmojiTextInputView textInputView);
 

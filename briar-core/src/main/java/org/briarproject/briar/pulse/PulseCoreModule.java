@@ -6,6 +6,8 @@ import org.briarproject.bramble.api.sync.validation.ValidationManager;
 import org.briarproject.bramble.api.versioning.ClientVersioningManager;
 import org.briarproject.briar.api.pulse.PulseCapabilityManager;
 import org.briarproject.briar.api.pulse.PulseDtnSyncClient;
+import org.briarproject.briar.api.pulse.PulseMediaManager;
+import org.briarproject.briar.api.pulse.PulseVoiceSyncClient;
 
 import javax.inject.Inject;
 import javax.inject.Singleton;
@@ -21,6 +23,10 @@ public class PulseCoreModule {
 		PulseCapabilityManager pulseCapabilityManager;
 		@Inject
 		PulseDtnSyncClient pulseDtnSyncClient;
+		@Inject
+		PulseMediaManager pulseMediaManager;
+		@Inject
+		PulseVoiceSyncClient pulseVoiceSyncClient;
 	}
 
 	@Provides
@@ -66,6 +72,52 @@ public class PulseCoreModule {
 				PulseDtnSyncClient.CLIENT_ID,
 				PulseDtnSyncClient.MAJOR_VERSION,
 				PulseDtnSyncClient.MINOR_VERSION, impl);
+		return impl;
+	}
+
+	@Provides
+	@Singleton
+	PulseMediaManager providePulseMediaManager(
+			LifecycleManager lifecycleManager,
+			ContactManager contactManager,
+			ValidationManager validationManager,
+			ClientVersioningManager clientVersioningManager,
+			PulseMediaManagerImpl impl) {
+		lifecycleManager.registerOpenDatabaseHook(impl);
+		contactManager.registerContactHook(impl);
+		validationManager.registerMessageValidator(
+				PulseMediaManager.CLIENT_ID,
+				PulseMediaManager.MAJOR_VERSION, impl);
+		validationManager.registerIncomingMessageHook(
+				PulseMediaManager.CLIENT_ID,
+				PulseMediaManager.MAJOR_VERSION, impl);
+		clientVersioningManager.registerClient(
+				PulseMediaManager.CLIENT_ID,
+				PulseMediaManager.MAJOR_VERSION,
+				PulseMediaManager.MINOR_VERSION, impl);
+		return impl;
+	}
+
+	@Provides
+	@Singleton
+	PulseVoiceSyncClient providePulseVoiceSyncClient(
+			LifecycleManager lifecycleManager,
+			ContactManager contactManager,
+			ValidationManager validationManager,
+			ClientVersioningManager clientVersioningManager,
+			PulseVoiceSyncClientImpl impl) {
+		lifecycleManager.registerOpenDatabaseHook(impl);
+		contactManager.registerContactHook(impl);
+		validationManager.registerMessageValidator(
+				PulseVoiceSyncClient.CLIENT_ID,
+				PulseVoiceSyncClient.MAJOR_VERSION, impl);
+		validationManager.registerIncomingMessageHook(
+				PulseVoiceSyncClient.CLIENT_ID,
+				PulseVoiceSyncClient.MAJOR_VERSION, impl);
+		clientVersioningManager.registerClient(
+				PulseVoiceSyncClient.CLIENT_ID,
+				PulseVoiceSyncClient.MAJOR_VERSION,
+				PulseVoiceSyncClient.MINOR_VERSION, impl);
 		return impl;
 	}
 }

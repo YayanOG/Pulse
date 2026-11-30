@@ -103,4 +103,62 @@
 		<item>password</item>
 		<item>auto</item>
 	</string-array>
+
+	<!-- Pulse v1.1.0 settings arrays -->
+	<string-array name="pulse_battery_profile_entries">
+		<item>@string/pulse_battery_auto</item>
+		<item>@string/pulse_battery_eco</item>
+		<item>@string/pulse_battery_performance</item>
+	</string-array>
+	<string-array name="pulse_battery_profile_values">
+		<item>auto</item>
+		<item>eco</item>
+		<item>performance</item>
+	</string-array>
+
+	<string-array name="pulse_bt_concurrency_entries">
+		<item>2 streams</item>
+		<item>3 streams (Recommended)</item>
+		<item>4 streams</item>
+		<item>6 streams</item>
+	</string-array>
+	<string-array name="pulse_bt_concurrency_values">
+		<item>2</item>
+		<item>3</item>
+		<item>4</item>
+		<item>6</item>
+	</string-array>
+
+	<string-array name="pulse_cache_size_entries">
+		<item>50 MB</item>
+		<item>150 MB</item>
+		<item>300 MB</item>
+		<item>500 MB</item>
+	</string-array>
+	<string-array name="pulse_cache_size_values">
+		<item>50</item>
+		<item>150</item>
+		<item>300</item>
+		<item>500</item>
+	</string-array>
+
+	<string-array name="pulse_opus_bitrate_entries">
+		<item>8 kbps (Ultra-saver)</item>
+		<item>12 kbps (Balanced)</item>
+		<item>16 kbps (High clarity)</item>
+	</string-array>
+	<string-array name="pulse_opus_bitrate_values">
+		<item>8</item>
+		<item>12</item>
+		<item>16</item>
+	</string-array>
+
+	<string-array name="pulse_video_profile_entries">
+		<item>@string/pulse_video_profile_360p</item>
+		<item>@string/pulse_video_profile_480p</item>
+	</string-array>
+	<string-array name="pulse_video_profile_values">
+		<item>360p_mesh</item>
+		<item>480p_balanced</item>
+	</string-array>
 </resources>

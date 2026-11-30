@@ -3,6 +3,7 @@ package org.briarproject.bramble.plugin.bluetooth;
 import android.annotation.SuppressLint;
 import android.app.Application;
 import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothClass;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothServerSocket;
 import android.bluetooth.BluetoothSocket;
@@ -10,6 +11,8 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.os.Build;
 
 import org.briarproject.bramble.api.plugin.Backoff;
 import org.briarproject.bramble.api.plugin.PluginCallback;
@@ -57,6 +60,7 @@ import static java.util.logging.Level.WARNING;
 import static java.util.logging.Logger.getLogger;
 import static org.briarproject.bramble.util.AndroidUtils.hasBtConnectPermission;
 import static org.briarproject.bramble.util.AndroidUtils.registerReceiver;
+import static org.briarproject.bramble.util.LogUtils.logException;
 import static org.briarproject.bramble.util.PrivacyUtils.scrubMacAddress;
 
 @MethodsNotNullByDefault
@@ -102,7 +106,14 @@ class AndroidBluetoothPlugin extends
 
 	@Override
 	protected boolean isBluetoothAccessible() {
-		return hasBtConnectPermission(app);
+		if (!hasBtConnectPermission(app)) return false;
+		if (Build.VERSION.SDK_INT >= 31) {
+			return app.checkPermission(
+					android.Manifest.permission.BLUETOOTH_SCAN,
+					android.os.Process.myPid(),
+					android.os.Process.myUid()) == PackageManager.PERMISSION_GRANTED;
+		}
+		return true;
 	}
 
 	@Override
@@ -227,11 +238,48 @@ class AndroidBluetoothPlugin extends
 	@Override
 	public void stopDiscoverAndConnect() {
 		stopDiscoverAndConnect = true;
-		adapter.cancelDiscovery();
+		if (adapter != null) {
+			try {
+				adapter.cancelDiscovery();
+			} catch (SecurityException e) {
+				logException(LOG, WARNING, e);
+			}
+		}
+	}
+
+	private static boolean isCandidatePhoneOrComputer(BluetoothDevice d) {
+		try {
+			if (d.getType() == DEVICE_TYPE_LE) return false;
+			BluetoothClass bc = d.getBluetoothClass();
+			if (bc == null) return true;
+			int major = bc.getMajorDeviceClass();
+			return major == BluetoothClass.Device.Major.PHONE
+					|| major == BluetoothClass.Device.Major.COMPUTER
+					|| major == BluetoothClass.Device.Major.UNCATEGORIZED;
+		} catch (SecurityException e) {
+			return false;
+		}
 	}
 
 	private Collection<String> discoverDevices() {
 		List<String> addresses = new ArrayList<>();
+		// Seed bonded phones/computers first so paired peers connect without SDP starvation
+		try {
+			Collection<BluetoothDevice> bonded = adapter.getBondedDevices();
+			if (bonded != null) {
+				List<String> bondedPhones = new ArrayList<>();
+				for (BluetoothDevice d : bonded) {
+					if (isCandidatePhoneOrComputer(d)) {
+						String addr = d.getAddress();
+						if (!bondedPhones.contains(addr)) bondedPhones.add(addr);
+					}
+				}
+				shuffle(bondedPhones);
+				addresses.addAll(bondedPhones);
+			}
+		} catch (SecurityException e) {
+			logException(LOG, WARNING, e);
+		}
 		BlockingQueue<Intent> intents = new LinkedBlockingQueue<>();
 		DiscoveryReceiver receiver = new DiscoveryReceiver(intents);
 		IntentFilter filter = new IntentFilter();
@@ -239,11 +287,12 @@ class AndroidBluetoothPlugin extends
 		filter.addAction(ACTION_DISCOVERY_FINISHED);
 		filter.addAction(ACTION_FOUND);
 		registerReceiver(app, receiver, filter, true);
+		List<String> discovered = new ArrayList<>();
 		try {
 			if (adapter.startDiscovery()) {
 				long now = clock.currentTimeMillis();
 				long end = now + MAX_DISCOVERY_MS;
-				while (now < end) {
+				while (now < end && !stopDiscoverAndConnect) {
 					Intent i = intents.poll(end - now, MILLISECONDS);
 					if (i == null) break;
 					String action = i.getAction();
@@ -254,14 +303,15 @@ class AndroidBluetoothPlugin extends
 						break;
 					} else if (ACTION_FOUND.equals(action)) {
 						BluetoothDevice d = i.getParcelableExtra(EXTRA_DEVICE);
-						// Ignore Bluetooth LE devices
-						if (d.getType() != DEVICE_TYPE_LE) {
+						if (d != null && isCandidatePhoneOrComputer(d)) {
 							String address = d.getAddress();
 							if (LOG.isLoggable(INFO))
 								LOG.info("Discovered " +
 										scrubMacAddress(address));
-							if (!addresses.contains(address))
-								addresses.add(address);
+							if (!discovered.contains(address) &&
+									!addresses.contains(address)) {
+								discovered.add(address);
+							}
 						}
 					}
 					now = clock.currentTimeMillis();
@@ -269,17 +319,24 @@ class AndroidBluetoothPlugin extends
 			} else {
 				LOG.info("Could not start discovery");
 			}
+		} catch (SecurityException e) {
+			logException(LOG, WARNING, e);
 		} catch (InterruptedException e) {
 			LOG.info("Interrupted while discovering devices");
 			Thread.currentThread().interrupt();
 		} finally {
 			LOG.info("Cancelling discovery");
-			adapter.cancelDiscovery();
+			try {
+				adapter.cancelDiscovery();
+			} catch (SecurityException ignored) {
+			}
 			app.unregisterReceiver(receiver);
 		}
-		// Shuffle the addresses so we don't always try the same one first
-		shuffle(addresses);
-		return addresses;
+		// Shuffle newly discovered addresses and prepend before bonded fallback if any,
+		// or append after bonded; shuffling discovered avoids always retrying one first.
+		shuffle(discovered);
+		discovered.addAll(addresses);
+		return discovered;
 	}
 
 	private class BluetoothStateReceiver extends BroadcastReceiver {

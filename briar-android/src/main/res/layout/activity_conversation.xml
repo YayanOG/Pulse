@@ -44,6 +44,156 @@
 
 	</com.google.android.material.appbar.AppBarLayout>
 
+	<!-- Pulse 1:1 Walkie-Talkie Opus Panel -->
+	<com.google.android.material.card.MaterialCardView
+		android:id="@+id/pulseWalkieTalkiePanel"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:layout_margin="8dp"
+		android:visibility="gone"
+		app:cardBackgroundColor="@color/card_background"
+		app:cardCornerRadius="12dp"
+		app:cardElevation="3dp">
+
+		<LinearLayout
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:orientation="vertical"
+			android:padding="10dp">
+
+			<LinearLayout
+				android:layout_width="match_parent"
+				android:layout_height="wrap_content"
+				android:gravity="center_vertical"
+				android:orientation="horizontal">
+
+				<TextView
+					android:id="@+id/tvWalkieStatus"
+					android:layout_width="0dp"
+					android:layout_height="wrap_content"
+					android:layout_weight="1"
+					android:text="@string/pulse_walkie_ready"
+					android:textSize="13sp"
+					android:textStyle="bold" />
+
+				<TextView
+					android:id="@+id/tvWalkieTransport"
+					android:layout_width="wrap_content"
+					android:layout_height="wrap_content"
+					android:textColor="@color/briar_accent"
+					android:textSize="11sp"
+					android:textStyle="bold" />
+
+				<com.google.android.material.button.MaterialButton
+					android:id="@+id/btnWalkieClose"
+					style="@style/BriarButtonFlat.Positive.Tiny"
+					android:layout_width="wrap_content"
+					android:layout_height="wrap_content"
+					android:text="✕" />
+			</LinearLayout>
+
+			<LinearLayout
+				android:layout_width="match_parent"
+				android:layout_height="wrap_content"
+				android:layout_marginTop="6dp"
+				android:gravity="center_vertical"
+				android:orientation="horizontal">
+
+				<com.google.android.material.button.MaterialButton
+					android:id="@+id/btnWalkiePtt"
+					android:layout_width="0dp"
+					android:layout_height="44dp"
+					android:layout_weight="1"
+					android:text="@string/pulse_walkie_hold_to_talk"
+					android:textColor="#FFFFFF"
+					android:textSize="12sp"
+					android:textStyle="bold"
+					app:backgroundTint="#0891B2" />
+
+				<com.google.android.material.button.MaterialButton
+					android:id="@+id/btnWalkieHandsFree"
+					style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+					android:layout_width="wrap_content"
+					android:layout_height="44dp"
+					android:layout_marginStart="6dp"
+					android:text="@string/pulse_walkie_hands_free"
+					android:textColor="#38BDF8"
+					android:textSize="11sp"
+					android:textStyle="bold"
+					app:strokeColor="#38BDF8" />
+			</LinearLayout>
+
+			<LinearLayout
+				android:layout_width="match_parent"
+				android:layout_height="wrap_content"
+				android:layout_marginTop="4dp"
+				android:gravity="center_vertical"
+				android:orientation="horizontal">
+
+				<com.google.android.material.button.MaterialButton
+					android:id="@+id/btnWalkieMute"
+					style="@style/BriarButtonFlat.Positive.Tiny"
+					android:layout_width="wrap_content"
+					android:layout_height="wrap_content"
+					android:text="@string/pulse_voice_mute" />
+
+				<com.google.android.material.button.MaterialButton
+					android:id="@+id/btnWalkieSpeaker"
+					style="@style/BriarButtonFlat.Positive.Tiny"
+					android:layout_width="wrap_content"
+					android:layout_height="wrap_content"
+					android:layout_marginStart="8dp"
+					android:text="@string/pulse_voice_speaker_on" />
+			</LinearLayout>
+		</LinearLayout>
+	</com.google.android.material.card.MaterialCardView>
+
+	<!-- Pulse Video Compression Progress -->
+	<LinearLayout
+		android:id="@+id/pulseVideoProgressBarBox"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:background="@color/card_background"
+		android:gravity="center_vertical"
+		android:orientation="horizontal"
+		android:padding="8dp"
+		android:visibility="gone">
+
+		<ProgressBar
+			android:id="@+id/pbVideoCompress"
+			style="@style/Widget.AppCompat.ProgressBar.Horizontal"
+			android:layout_width="0dp"
+			android:layout_height="wrap_content"
+			android:layout_weight="1"
+			android:max="100" />
+
+		<TextView
+			android:id="@+id/tvVideoCompressLabel"
+			android:layout_width="wrap_content"
+			android:layout_height="wrap_content"
+			android:layout_marginStart="8dp"
+			android:textSize="12sp" />
+
+		<com.google.android.material.button.MaterialButton
+			android:id="@+id/btnCancelVideoCompress"
+			style="@style/BriarButtonFlat.Positive.Tiny"
+			android:layout_width="wrap_content"
+			android:layout_height="wrap_content"
+			android:text="@string/cancel" />
+	</LinearLayout>
+
+	<!-- Pulse Videos Strip -->
+	<androidx.recyclerview.widget.RecyclerView
+		android:id="@+id/rvPulseVideos"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:clipToPadding="false"
+		android:paddingStart="8dp"
+		android:paddingTop="4dp"
+		android:paddingEnd="8dp"
+		android:paddingBottom="4dp"
+		android:visibility="gone" />
+
 	<org.briarproject.briar.android.view.BriarRecyclerView
 		android:id="@+id/conversationView"
 		android:layout_width="match_parent"

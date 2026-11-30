@@ -9,6 +9,7 @@ import android.util.Log;
 import org.briarproject.bramble.api.event.Event;
 import org.briarproject.bramble.api.event.EventBus;
 import org.briarproject.bramble.api.event.EventListener;
+import org.briarproject.bramble.api.identity.IdentityManager;
 import org.briarproject.bramble.api.keyagreement.event.KeyAgreementAbortedEvent;
 import org.briarproject.bramble.api.keyagreement.event.KeyAgreementFailedEvent;
 import org.briarproject.bramble.api.keyagreement.event.KeyAgreementFinishedEvent;
@@ -17,6 +18,12 @@ import org.briarproject.bramble.api.keyagreement.event.KeyAgreementStartedEvent;
 import org.briarproject.bramble.api.keyagreement.event.KeyAgreementStoppedListeningEvent;
 import org.briarproject.bramble.api.keyagreement.event.KeyAgreementWaitingEvent;
 import org.briarproject.bramble.api.lifecycle.Service;
+import org.briarproject.bramble.api.plugin.BluetoothConstants;
+import org.briarproject.bramble.api.plugin.Plugin;
+import org.briarproject.bramble.api.plugin.PluginManager;
+import org.briarproject.bramble.api.plugin.event.ConnectionClosedEvent;
+import org.briarproject.bramble.api.plugin.event.ConnectionOpenedEvent;
+import org.briarproject.bramble.plugin.bluetooth.BluetoothPlugin;
 import org.briarproject.briar.android.contact.add.nearby.AddNearbyContactActivity;
 import org.briarproject.briar.android.contact.connect.ConnectViaBluetoothActivity;
 import org.briarproject.briar.android.navdrawer.NavDrawerActivity;
@@ -25,64 +32,113 @@ import org.briarproject.briar.api.pulse.PulsePeerCapabilities;
 import org.pulse.mesh.community.CommunityCacheStore;
 import org.pulse.mesh.community.CommunityServerManager;
 import org.pulse.mesh.community.PrivateNetworkFirewall;
+import org.pulse.mesh.settings.PulsePreferences;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.annotation.Nullable;
 
 import static org.pulse.mesh.net.PulseTunnelProtocol.*;
 
 /**
- * Orchestrates Pulse mesh transports (BLE L2CAP CoC + Classic RFCOMM + Wi-Fi Direct Turbo),
- * Briar KeyAgreement coexistence, capability handshake sync, Community Server policy enforcement,
- * and DTN bundle exchange. Runs inside {@code BriarService} foreground service (connectedDevice).
+ * Orchestrates Pulse mesh transports (Classic EDR RFCOMM + BLE L2CAP CoC + Wi-Fi Direct Turbo),
+ * strict Briar KeyAgreement & Bramble Bluetooth coexistence, adaptive battery power tiers,
+ * capability handshake sync, Community Server policy enforcement, and Voice/Media frame routing.
  */
 public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 		EventListener, Application.ActivityLifecycleCallbacks,
-		PulseBluetoothTransport.SocketHandler {
+		PulseBluetoothTransport.SocketHandler, PulseBatteryManager.TierListener,
+		PulsePreferences.Listener {
 
 	private static final String TAG = "PulseMesh";
+
+	public interface MeshFrameListener {
+		default void onVoiceSignal(PulsePeerNode peer, int streamId, byte[] payload) {
+		}
+		default void onVoiceOpus(PulsePeerNode peer, int streamId, byte[] payload) {
+		}
+		default void onMediaChunk(PulsePeerNode peer, int streamId, byte[] payload) {
+		}
+	}
 
 	private final String localNodeId;
 	private final PulseMultipathRouter router;
 	private final CommunityServerManager communityServerManager;
 	private final PulseDtnManager dtnManager;
 	private final PulseCapabilityManager capabilityManager;
+	private final PulsePreferences pulsePreferences;
+	private final PulseBatteryManager batteryManager;
+	private final PluginManager pluginManager;
+	private final IdentityManager identityManager;
 	private final PulseBluetoothTransport bluetoothTransport;
 	private final PulseWifiDirectTransport wifiDirectTransport;
-	private final ExecutorService handshakeExecutor = Executors.newCachedThreadPool();
+	private final ExecutorService handshakeExecutor = new ThreadPoolExecutor(
+			2, 16, 30L, TimeUnit.SECONDS, new SynchronousQueue<>(),
+			r -> {
+				Thread t = new Thread(r, "PulseMeshHandshake");
+				t.setDaemon(true);
+				return t;
+			},
+			new ThreadPoolExecutor.CallerRunsPolicy());
 	private final ScheduledExecutorService keepaliveScheduler =
-			Executors.newSingleThreadScheduledExecutor();
+			Executors.newSingleThreadScheduledExecutor(r -> {
+				Thread t = new Thread(r, "PulseKeepalive");
+				t.setDaemon(true);
+				return t;
+			});
+
 	private final AtomicBoolean started = new AtomicBoolean(false);
+	private final AtomicBoolean nearbyActivityActive = new AtomicBoolean(false);
+	private final AtomicInteger activeBrambleBtSessions = new AtomicInteger(0);
+	private final CopyOnWriteArrayList<MeshFrameListener> frameListeners = new CopyOnWriteArrayList<>();
+
+	@Nullable
+	private volatile ScheduledFuture<?> delayedUnpauseFuture;
 	private volatile boolean lastBroadcastBaseStation = false;
 	private volatile boolean lastBroadcastShareNet = false;
+	private volatile long lastPingRunMs = 0L;
+	private volatile String cachedAuthorHex = "";
 
 	public PulseMeshCoordinator(Application app,
 			EventBus eventBus,
 			PulseMultipathRouter router,
 			CommunityServerManager communityServerManager,
 			PulseDtnManager dtnManager,
-			PulseCapabilityManager capabilityManager) {
+			PulseCapabilityManager capabilityManager,
+			PulsePreferences pulsePreferences,
+			PulseBatteryManager batteryManager,
+			PluginManager pluginManager,
+			IdentityManager identityManager) {
 		this.localNodeId = UUID.randomUUID().toString().substring(0, 12);
 		this.router = router;
 		this.communityServerManager = communityServerManager;
 		this.dtnManager = dtnManager;
 		this.capabilityManager = capabilityManager;
+		this.pulsePreferences = pulsePreferences;
+		this.batteryManager = batteryManager;
+		this.pluginManager = pluginManager;
+		this.identityManager = identityManager;
 		this.bluetoothTransport = new PulseBluetoothTransport(app, localNodeId, this);
 		this.wifiDirectTransport = new PulseWifiDirectTransport(
 				app, localNodeId, this::onWifiDirectSocket);
 
 		eventBus.addListener(this);
 		app.registerActivityLifecycleCallbacks(this);
+		pulsePreferences.addListener(this);
 
 		this.lastBroadcastBaseStation = communityServerManager.isBaseStationEnabled();
 		this.lastBroadcastShareNet = communityServerManager.isShareInternetEnabled();
@@ -93,9 +149,29 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 			if (roleChanged) {
 				lastBroadcastBaseStation = stats.baseStationEnabled;
 				lastBroadcastShareNet = stats.shareInternetEnabled;
+				batteryManager.refresh();
 				syncCapabilitiesAndTransports();
 			}
 		});
+	}
+
+	public PulseBluetoothTransport getBluetoothTransport() {
+		return bluetoothTransport;
+	}
+
+	public void addFrameListener(MeshFrameListener listener) {
+		frameListeners.addIfAbsent(listener);
+	}
+
+	public void removeFrameListener(MeshFrameListener listener) {
+		frameListeners.remove(listener);
+	}
+
+	public void setMeshUiActive(boolean active) {
+		batteryManager.setMeshUiActive(active);
+		if (active && started.get() && !bluetoothTransport.isPausedForBriar()) {
+			bluetoothTransport.probeBondedPhonesNow();
+		}
 	}
 
 	@Override
@@ -104,16 +180,22 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 		int initialFlags = currentNodeFlags();
 		Log.i(TAG, "Starting PulseMeshCoordinator nodeId=" + localNodeId
 				+ " initialFlags=0x" + Integer.toHexString(initialFlags));
+		bluetoothTransport.setPreferClassicEdr(pulsePreferences.isPreferBluetoothClassicEdr());
+		batteryManager.start();
+		batteryManager.addListener(this);
 		syncCapabilitiesToCore(initialFlags);
 		wifiDirectTransport.start(initialFlags);
 		bluetoothTransport.start(initialFlags);
-		keepaliveScheduler.scheduleWithFixedDelay(this::sendKeepalivePings, 15, 15, TimeUnit.SECONDS);
+		keepaliveScheduler.scheduleWithFixedDelay(this::sendKeepalivePingsIfNeeded, 30, 30, TimeUnit.SECONDS);
 	}
 
 	@Override
 	public void stopService() {
 		if (!started.compareAndSet(true, false)) return;
 		Log.i(TAG, "Stopping PulseMeshCoordinator");
+		batteryManager.removeListener(this);
+		batteryManager.stop();
+		pulsePreferences.removeListener(this);
 		keepaliveScheduler.shutdownNow();
 		bluetoothTransport.stop();
 		wifiDirectTransport.stop();
@@ -123,7 +205,26 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 
 	public void refreshTransports() {
 		if (!started.get()) return;
+		notifyBrambleBtPermissionsGranted();
 		syncCapabilitiesAndTransports();
+	}
+
+	public void notifyBrambleBtPermissionsGranted() {
+		Plugin plugin = pluginManager.getPlugin(BluetoothConstants.ID);
+		if (plugin instanceof BluetoothPlugin) {
+			((BluetoothPlugin) plugin).onBluetoothPermissionGranted();
+		}
+	}
+
+	@Override
+	public void onPowerTierChanged(PulseBatteryManager.PowerTier tier) {
+		bluetoothTransport.setPowerTier(tier);
+		wifiDirectTransport.setPowerTier(tier);
+	}
+
+	@Override
+	public void onPulsePreferencesChanged() {
+		bluetoothTransport.setPreferClassicEdr(pulsePreferences.isPreferBluetoothClassicEdr());
 	}
 
 	private int currentNodeFlags() {
@@ -156,10 +257,33 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 		));
 	}
 
-	private void sendKeepalivePings() {
+	private void sendKeepalivePingsIfNeeded() {
 		if (!started.get()) return;
-		for (PulsePeerNode peer : router.getConnectedPeers()) {
+		java.util.List<PulsePeerNode> connected = router.getConnectedPeers();
+		if (connected.isEmpty()) return;
+		long now = System.currentTimeMillis();
+		long minInterval = batteryManager.getCurrentTier() == PulseBatteryManager.PowerTier.LOW_POWER_BACKGROUND
+				? 60_000L : 30_000L;
+		if (now - lastPingRunMs < minInterval - 2_000L) return;
+		lastPingRunMs = now;
+		for (PulsePeerNode peer : connected) {
 			peer.sendPing();
+		}
+	}
+
+	private String getLocalAuthorHex() {
+		String cached = cachedAuthorHex;
+		if (!cached.isEmpty()) return cached;
+		try {
+			byte[] bytes = identityManager.getLocalAuthor().getId().getBytes();
+			StringBuilder sb = new StringBuilder(bytes.length * 2);
+			for (byte b : bytes) {
+				sb.append(String.format("%02x", b & 0xFF));
+			}
+			cachedAuthorHex = sb.toString();
+			return cachedAuthorHex;
+		} catch (Exception e) {
+			return "";
 		}
 	}
 
@@ -169,6 +293,7 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 		CommunityServerManager.CommunityStats s = communityServerManager.getStats();
 		String host = wifiDirectTransport.getGroupOwnerAddress() != null
 				? wifiDirectTransport.getGroupOwnerAddress() : "";
+		String classicAddr = bluetoothTransport.getLocalClassicAddressIfAvailable();
 		return new HelloPayload(
 				localNodeId,
 				communityServerManager.buildNodeFlags(wifiReady),
@@ -177,7 +302,9 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 				s.currentBatteryPct,
 				host,
 				wifiDirectTransport.getListeningPort(),
-				wifiDirectTransport.getLocalAuthToken()
+				wifiDirectTransport.getLocalAuthToken(),
+				classicAddr == null ? "" : classicAddr,
+				getLocalAuthorHex()
 		);
 	}
 
@@ -192,10 +319,26 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 	}
 
 	@Override
+	public boolean hasClassicConnectionForNode(int nodeHash) {
+		for (PulsePeerNode p : router.getConnectedPeers()) {
+			if (PulseBluetoothTransport.computeNodeHash(p.getPeerId()) == nodeHash
+					&& p.getLinkType() == PulsePeerNode.LinkType.BLUETOOTH_CLASSIC) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	@Override
 	public void onBluetoothStreamConnected(String remoteKey, BluetoothSocket socket,
-			boolean incoming) {
+			PulsePeerNode.LinkType linkType, boolean incoming) {
 		handshakeExecutor.execute(() -> {
 			try {
+				if (bluetoothTransport.isPausedForBriar()) {
+					bluetoothTransport.markDisconnected(remoteKey);
+					socket.close();
+					return;
+				}
 				InputStream in = socket.getInputStream();
 				OutputStream out = socket.getOutputStream();
 				writeFrame(out, FRAME_HELLO, 0, buildHello().encode());
@@ -205,12 +348,21 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 				}
 				HelloPayload remoteHello = HelloPayload.decode(ack.payload);
 				if (localNodeId.equals(remoteHello.nodeId)) {
+					bluetoothTransport.markDisconnected(remoteKey);
 					socket.close();
 					return;
 				}
-				// Deduplicate simultaneous bidirectional connection cleanly
 				PulsePeerNode existing = findPeerById(remoteHello.nodeId);
 				if (existing != null && existing.isConnected()) {
+					// Upgrade BLE L2CAP -> Classic EDR RFCOMM cleanly when Classic connects!
+					if (existing.getLinkType() == PulsePeerNode.LinkType.BLUETOOTH_BLE
+							&& linkType == PulsePeerNode.LinkType.BLUETOOTH_CLASSIC) {
+						Log.i(TAG, "Upgrading peer " + remoteHello.nodeId + " BLE -> Classic EDR RFCOMM");
+						existing.addDisconnectListener(p -> bluetoothTransport.markDisconnected(remoteKey));
+						existing.upgradeTransport(linkType, in, out, socket);
+						router.notifyPeerUpdated();
+						return;
+					}
 					if ((incoming && localNodeId.compareTo(remoteHello.nodeId) < 0)
 							|| (!incoming && localNodeId.compareTo(remoteHello.nodeId) > 0)) {
 						Log.i(TAG, "Deduplicating simultaneous BT connection with " + remoteHello.nodeId);
@@ -221,17 +373,26 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 				}
 
 				Log.i(TAG, "Bluetooth Mesh Peer REGISTERED: id=" + remoteHello.nodeId
+						+ " link=" + linkType
 						+ " communityGateway=" + ((remoteHello.nodeFlags & NODE_TYPE_COMMUNITY_GATEWAY) != 0)
-						+ " internetUplink=" + ((remoteHello.nodeFlags & FLAG_INTERNET_UPLINK) != 0)
-						+ " maxMbps=" + remoteHello.maxSharedMbps);
+						+ " internetUplink=" + ((remoteHello.nodeFlags & FLAG_INTERNET_UPLINK) != 0));
 
 				PulsePeerNode peer = new PulsePeerNode(
 						remoteHello.nodeId,
-						PulsePeerNode.LinkType.BLUETOOTH,
+						linkType,
 						in, out, socket, remoteHello, this);
 				router.registerPeer(peer);
+				peer.addDisconnectListener(p -> bluetoothTransport.markDisconnected(remoteKey));
 				peer.startReaderLoop();
 				dtnManager.syncWithPeer(peer);
+
+				// If connected via BLE L2CAP and peer sent a Classic BT MAC, upgrade to Classic EDR RFCOMM
+				if (linkType == PulsePeerNode.LinkType.BLUETOOTH_BLE
+						&& pulsePreferences.isPreferBluetoothClassicEdr()
+						&& !remoteHello.classicBtAddress.isEmpty()) {
+					bluetoothTransport.upgradePeerToClassicRfcomm(
+							remoteHello.classicBtAddress, remoteHello.nodeId);
+				}
 
 				if ((remoteHello.nodeFlags & FLAG_WIFI_DIRECT_READY) != 0
 						&& !remoteHello.wifiDirectHost.isEmpty()
@@ -294,17 +455,81 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 		return null;
 	}
 
+	@Nullable
+	public PulsePeerNode findPeerByAuthorHex(String authorHex) {
+		if (authorHex == null || authorHex.isEmpty()) return null;
+		for (PulsePeerNode p : router.getConnectedPeers()) {
+			if (authorHex.equalsIgnoreCase(p.getRemoteHello().authorIdHex)) {
+				return p;
+			}
+		}
+		return null;
+	}
+
+	private void enterBriarHandshakeIsolation() {
+		ScheduledFuture<?> f = delayedUnpauseFuture;
+		if (f != null) {
+			f.cancel(false);
+			delayedUnpauseFuture = null;
+		}
+		bluetoothTransport.setPausedForBriarHandshake(true);
+		wifiDirectTransport.setPausedForBriarHandshake(true);
+		// Close active Bluetooth mesh peers so Bramble KeyAgreement & ContactExchange have clean ACL slots
+		for (PulsePeerNode peer : router.getConnectedPeers()) {
+			if (peer.getLinkType().isBluetooth()) {
+				peer.close();
+			}
+		}
+	}
+
+	private void exitBriarHandshakeIsolationSoon(long delayMs) {
+		ScheduledFuture<?> prev = delayedUnpauseFuture;
+		if (prev != null) prev.cancel(false);
+		if (delayMs <= 0) {
+			if (!nearbyActivityActive.get()) {
+				bluetoothTransport.setPausedForBriarHandshake(false);
+				wifiDirectTransport.setPausedForBriarHandshake(false);
+			}
+			return;
+		}
+		delayedUnpauseFuture = keepaliveScheduler.schedule(() -> {
+			if (!nearbyActivityActive.get() && started.get()) {
+				bluetoothTransport.setPausedForBriarHandshake(false);
+				wifiDirectTransport.setPausedForBriarHandshake(false);
+			}
+		}, delayMs, TimeUnit.MILLISECONDS);
+	}
+
 	@Override
 	public void eventOccurred(Event e) {
 		if (e instanceof KeyAgreementListeningEvent
 				|| e instanceof KeyAgreementWaitingEvent
 				|| e instanceof KeyAgreementStartedEvent) {
-			bluetoothTransport.setPausedForBriarHandshake(true);
-		} else if (e instanceof KeyAgreementFinishedEvent
-				|| e instanceof KeyAgreementFailedEvent
+			enterBriarHandshakeIsolation();
+		} else if (e instanceof KeyAgreementFinishedEvent) {
+			// DO NOT unpause here: ContactExchangeManager runs over Bluetooth RFCOMM right AFTER KeyAgreementFinishedEvent!
+			Log.i(TAG, "KeyAgreementFinishedEvent: keeping Pulse BT isolated during ContactExchange");
+		} else if (e instanceof KeyAgreementFailedEvent
 				|| e instanceof KeyAgreementAbortedEvent
 				|| e instanceof KeyAgreementStoppedListeningEvent) {
-			bluetoothTransport.setPausedForBriarHandshake(false);
+			if (!nearbyActivityActive.get()) {
+				exitBriarHandshakeIsolationSoon(12_000L);
+			}
+		} else if (e instanceof ConnectionOpenedEvent) {
+			ConnectionOpenedEvent coe = (ConnectionOpenedEvent) e;
+			if (coe.getTransportId().equals(BluetoothConstants.ID)) {
+				if (activeBrambleBtSessions.incrementAndGet() > 0) {
+					bluetoothTransport.setYieldedForBrambleSync(true);
+				}
+			}
+		} else if (e instanceof ConnectionClosedEvent) {
+			ConnectionClosedEvent cce = (ConnectionClosedEvent) e;
+			if (cce.getTransportId().equals(BluetoothConstants.ID)) {
+				int rem = activeBrambleBtSessions.updateAndGet(v -> Math.max(0, v - 1));
+				if (rem == 0) {
+					bluetoothTransport.setYieldedForBrambleSync(false);
+				}
+			}
 		}
 	}
 
@@ -320,9 +545,11 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 	public void onActivityResumed(Activity activity) {
 		if (activity instanceof AddNearbyContactActivity
 				|| activity instanceof ConnectViaBluetoothActivity) {
-			bluetoothTransport.setPausedForBriarHandshake(true);
+			nearbyActivityActive.set(true);
+			enterBriarHandshakeIsolation();
 		} else if (activity instanceof NavDrawerActivity) {
-			bluetoothTransport.setPausedForBriarHandshake(false);
+			nearbyActivityActive.set(false);
+			exitBriarHandshakeIsolationSoon(0L);
 			if (started.get()) {
 				int flags = currentNodeFlags();
 				bluetoothTransport.ensureActive(flags);
@@ -340,7 +567,8 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 		if (activity instanceof AddNearbyContactActivity
 				|| activity instanceof ConnectViaBluetoothActivity) {
 			if (activity.isFinishing()) {
-				bluetoothTransport.setPausedForBriarHandshake(false);
+				nearbyActivityActive.set(false);
+				exitBriarHandshakeIsolationSoon(5_000L);
 			}
 		}
 	}
@@ -361,6 +589,11 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 	@Override
 	public void recordRelayedBytes(long bytes) {
 		communityServerManager.recordRelayedBytes(bytes);
+	}
+
+	@Override
+	public boolean isTunnelCompressionEnabled() {
+		return pulsePreferences.isTunnelCompressionEnabled();
 	}
 
 	@Nullable
@@ -384,6 +617,27 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 	@Override
 	public void onDtnBundleReceived(String fromNodeId, byte[] bundle) {
 		dtnManager.onBundleArrived(bundle);
+	}
+
+	@Override
+	public void onVoiceSignalFrame(PulsePeerNode peer, int streamId, byte[] payload) {
+		for (MeshFrameListener l : frameListeners) {
+			l.onVoiceSignal(peer, streamId, payload);
+		}
+	}
+
+	@Override
+	public void onVoiceOpusFrame(PulsePeerNode peer, int streamId, byte[] payload) {
+		for (MeshFrameListener l : frameListeners) {
+			l.onVoiceOpus(peer, streamId, payload);
+		}
+	}
+
+	@Override
+	public void onMediaChunkFrame(PulsePeerNode peer, int streamId, byte[] payload) {
+		for (MeshFrameListener l : frameListeners) {
+			l.onMediaChunk(peer, streamId, payload);
+		}
 	}
 
 	@Override

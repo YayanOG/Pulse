@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+	xmlns:app="http://schemas.android.com/apk/res-auto">
+
+	<PreferenceCategory
+		android:layout="@layout/preferences_category"
+		android:title="@string/pulse_pref_cat_battery">
+
+		<ListPreference
+			android:defaultValue="auto"
+			android:entries="@array/pulse_battery_profile_entries"
+			android:entryValues="@array/pulse_battery_profile_values"
+			android:key="pulse_pref_battery_profile"
+			android:title="@string/pulse_pref_battery_profile_title"
+			app:useSimpleSummaryProvider="true" />
+
+		<SwitchPreferenceCompat
+			android:defaultValue="true"
+			android:key="pulse_pref_auto_power_save"
+			android:summary="@string/pulse_pref_auto_power_save_summary"
+			android:title="@string/pulse_pref_auto_power_save_title" />
+	</PreferenceCategory>
+
+	<PreferenceCategory
+		android:layout="@layout/preferences_category"
+		android:title="@string/pulse_pref_cat_bluetooth">
+
+		<SwitchPreferenceCompat
+			android:defaultValue="true"
+			android:key="pulse_pref_prefer_bt_classic"
+			android:summary="@string/pulse_pref_prefer_bt_classic_summary"
+			android:title="@string/pulse_pref_prefer_bt_classic_title" />
+
+		<SwitchPreferenceCompat
+			android:defaultValue="true"
+			android:key="pulse_pref_tunnel_compression"
+			android:summary="@string/pulse_pref_tunnel_compression_summary"
+			android:title="@string/pulse_pref_tunnel_compression_title" />
+
+		<ListPreference
+			android:defaultValue="3"
+			android:entries="@array/pulse_bt_concurrency_entries"
+			android:entryValues="@array/pulse_bt_concurrency_values"
+			android:key="pulse_pref_bt_max_concurrency"
+			android:title="@string/pulse_pref_bt_concurrency_title"
+			app:useSimpleSummaryProvider="true" />
+	</PreferenceCategory>
+
+	<PreferenceCategory
+		android:layout="@layout/preferences_category"
+		android:title="@string/pulse_pref_cat_browser">
+
+		<SwitchPreferenceCompat
+			android:defaultValue="true"
+			android:key="pref_key_pulse_adguard_dns"
+			android:persistent="false"
+			android:summary="@string/pref_adguard_dns_summary"
+			android:title="@string/pref_adguard_dns_title" />
+
+		<ListPreference
+			android:defaultValue="150"
+			android:entries="@array/pulse_cache_size_entries"
+			android:entryValues="@array/pulse_cache_size_values"
+			android:key="pulse_pref_browser_cache_mb"
+			android:title="@string/pulse_pref_browser_cache_title"
+			app:useSimpleSummaryProvider="true" />
+
+		<Preference
+			android:key="pulse_pref_clear_browser_cache"
+			android:title="@string/pulse_pref_clear_cache_title" />
+
+		<Preference
+			android:key="pulse_pref_clear_offline_bookmarks"
+			android:title="@string/pulse_pref_clear_offline_title" />
+	</PreferenceCategory>
+
+	<PreferenceCategory
+		android:layout="@layout/preferences_category"
+		android:title="@string/pulse_pref_cat_voice">
+
+		<ListPreference
+			android:defaultValue="12"
+			android:entries="@array/pulse_opus_bitrate_entries"
+			android:entryValues="@array/pulse_opus_bitrate_values"
+			android:key="pulse_pref_opus_bitrate_kbps"
+			android:title="@string/pulse_pref_opus_bitrate_title"
+			app:useSimpleSummaryProvider="true" />
+
+		<SwitchPreferenceCompat
+			android:defaultValue="true"
+			android:key="pulse_pref_opus_dtx_fec"
+			android:summary="@string/pulse_pref_opus_dtx_summary"
+			android:title="@string/pulse_pref_opus_dtx_title" />
+
+		<SwitchPreferenceCompat
+			android:defaultValue="true"
+			android:key="pulse_pref_walkie_speaker"
+			android:summary="@string/pulse_pref_walkie_speaker_summary"
+			android:title="@string/pulse_pref_walkie_speaker_title" />
+	</PreferenceCategory>
+
+	<PreferenceCategory
+		android:layout="@layout/preferences_category"
+		android:title="@string/pulse_pref_cat_video">
+
+		<ListPreference
+			android:defaultValue="360p_mesh"
+			android:entries="@array/pulse_video_profile_entries"
+			android:entryValues="@array/pulse_video_profile_values"
+			android:key="pulse_pref_video_profile"
+			android:title="@string/pulse_pref_video_profile_title"
+			app:useSimpleSummaryProvider="true" />
+
+		<SwitchPreferenceCompat
+			android:defaultValue="true"
+			android:key="pulse_pref_video_auto_download"
+			android:summary="@string/pulse_pref_video_auto_summary"
+			android:title="@string/pulse_pref_video_auto_title" />
+	</PreferenceCategory>
+
+</PreferenceScreen>

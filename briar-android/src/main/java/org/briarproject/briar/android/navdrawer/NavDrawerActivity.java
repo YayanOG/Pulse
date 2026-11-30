@@ -107,12 +107,15 @@ public class NavDrawerActivity extends BriarActivity implements
 	public static Uri SIGN_OUT_URI =
 			Uri.parse("briar-content://org.briarproject.briar/sign-out");
 
+	private static final String STATE_NAV_ITEM_ID = "pulse_nav_item_id";
+
 	private final List<Transport> transports = new ArrayList<>(3);
 	private final MutableLiveData<ImageView> torIcon = new MutableLiveData<>();
 
 	private NavDrawerViewModel navDrawerViewModel;
 	private PluginViewModel pluginViewModel;
 	private ActionBarDrawerToggle drawerToggle;
+	private int currentNavItemId = R.id.nav_btn_contacts;
 
 	@Inject
 	ViewModelProvider.Factory viewModelFactory;
@@ -236,7 +239,16 @@ public class NavDrawerActivity extends BriarActivity implements
 		if (state == null) {
 			// do not call this again when there's existing state
 			onNewIntent(getIntent());
+		} else {
+			currentNavItemId = state.getInt(STATE_NAV_ITEM_ID, R.id.nav_btn_contacts);
+			navigation.setCheckedItem(currentNavItemId);
 		}
+	}
+
+	@Override
+	protected void onSaveInstanceState(Bundle outState) {
+		super.onSaveInstanceState(outState);
+		outState.putInt(STATE_NAV_ITEM_ID, currentNavItemId);
 	}
 
 	private void observeTransportsOnboarding() {
@@ -314,17 +326,24 @@ public class NavDrawerActivity extends BriarActivity implements
 	private void loadFragment(int fragmentId) {
 		// TODO re-use fragments from the manager when possible (#606)
 		if (fragmentId == R.id.nav_btn_contacts) {
-			startFragment(ContactListFragment.newInstance());
+			startFragment(ContactListFragment.newInstance(), R.id.nav_btn_contacts);
 		} else if (fragmentId == R.id.nav_btn_groups) {
-			startFragment(GroupListFragment.newInstance());
+			startFragment(GroupListFragment.newInstance(), R.id.nav_btn_groups);
 		} else if (fragmentId == R.id.nav_btn_forums) {
-			startFragment(ForumListFragment.newInstance());
+			startFragment(ForumListFragment.newInstance(), R.id.nav_btn_forums);
 		} else if (fragmentId == R.id.nav_btn_blogs) {
-			startFragment(FeedFragment.newInstance());
+			startFragment(FeedFragment.newInstance(), R.id.nav_btn_blogs);
 		} else if (fragmentId == R.id.nav_btn_pulse_browser) {
-			startFragment(PulseBrowserFragment.newInstance());
+			androidx.fragment.app.Fragment existing = getSupportFragmentManager()
+					.findFragmentById(R.id.fragmentContainer);
+			if (existing instanceof PulseBrowserFragment && existing.isVisible()) {
+				navigation.setCheckedItem(R.id.nav_btn_pulse_browser);
+				currentNavItemId = R.id.nav_btn_pulse_browser;
+				return;
+			}
+			startFragment(PulseBrowserFragment.newInstance(), R.id.nav_btn_pulse_browser);
 		} else if (fragmentId == R.id.nav_btn_community_server) {
-			startFragment(CommunityServerFragment.newInstance());
+			startFragment(CommunityServerFragment.newInstance(), R.id.nav_btn_community_server);
 		} else if (fragmentId == R.id.nav_btn_settings) {
 			startActivity(new Intent(this, SettingsActivity.class));
 		} else if (fragmentId == R.id.nav_btn_signout) {
@@ -376,6 +395,7 @@ public class NavDrawerActivity extends BriarActivity implements
 	}
 
 	private void startFragment(BaseFragment fragment, int itemId) {
+		currentNavItemId = itemId;
 		navigation.setCheckedItem(itemId);
 		startFragment(fragment);
 	}

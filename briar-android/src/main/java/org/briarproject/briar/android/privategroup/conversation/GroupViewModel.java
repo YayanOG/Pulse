@@ -69,6 +69,8 @@ class GroupViewModel extends ThreadListViewModel<GroupMessageItem> {
 	private final MutableLiveData<Boolean> isCreator = new MutableLiveData<>();
 	private final MutableLiveData<Boolean> isDissolved =
 			new MutableLiveData<>();
+	private final MutableLiveData<List<GroupMember>> groupMembers =
+			new MutableLiveData<>();
 
 	@Inject
 	GroupViewModel(Application application,
@@ -253,6 +255,8 @@ class GroupViewModel extends ThreadListViewModel<GroupMessageItem> {
 		runOnDbThread(true, txn -> {
 			Collection<GroupMember> members =
 					privateGroupManager.getMembers(txn, groupId);
+			List<GroupMember> memberList = new ArrayList<>(members);
+			groupMembers.postValue(memberList);
 			Collection<ContactId> contactIds = new ArrayList<>();
 			for (GroupMember m : members) {
 				if (m.getContactId() != null)
@@ -282,6 +286,10 @@ class GroupViewModel extends ThreadListViewModel<GroupMessageItem> {
 
 	LiveData<Boolean> isDissolved() {
 		return isDissolved;
+	}
+
+	LiveData<List<GroupMember>> getGroupMembers() {
+		return groupMembers;
 	}
 
 }

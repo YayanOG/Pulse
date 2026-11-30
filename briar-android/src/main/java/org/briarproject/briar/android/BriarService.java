@@ -27,7 +27,9 @@ import org.briarproject.briar.R;
 import org.briarproject.briar.android.logout.HideUiActivity;
 import org.briarproject.briar.api.android.AndroidNotificationManager;
 import org.briarproject.briar.api.android.LockManager;
+import org.briarproject.briar.api.pulse.PulseMediaManager;
 
+import java.io.File;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
@@ -99,6 +101,8 @@ public class BriarService extends Service {
 	volatile AndroidExecutor androidExecutor;
 	@Inject
 	volatile Clock clock;
+	@Inject
+	PulseMediaManager pulseMediaManager;
 
 	private volatile boolean started = false;
 	private volatile long glideCacheCleared = 0;
@@ -109,6 +113,7 @@ public class BriarService extends Service {
 
 		app = (BriarApplication) getApplication();
 		app.getApplicationComponent().inject(this);
+		pulseMediaManager.setStorageDir(new File(getFilesDir(), "pulse_videos"));
 
 		LOG.info("Created");
 		if (created.getAndSet(true)) {

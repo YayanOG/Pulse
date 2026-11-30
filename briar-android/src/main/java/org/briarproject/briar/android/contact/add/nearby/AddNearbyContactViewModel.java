@@ -210,7 +210,7 @@ class AddNearbyContactViewModel extends AndroidViewModel
 		qrCodeDecoder = new QrCodeDecoder(androidExecutor, ioExecutor, this);
 		eventBus.addListener(this);
 		IntentFilter filter = new IntentFilter(ACTION_SCAN_MODE_CHANGED);
-		registerReceiver(getApplication(), bluetoothReceiver, filter, false);
+		registerReceiver(getApplication(), bluetoothReceiver, filter, true);
 	}
 
 	@Override
@@ -251,6 +251,13 @@ class AddNearbyContactViewModel extends AndroidViewModel
 		if (wifiPlugin == null) return true; // Continue without wifi
 		if (!hasLocalNetworkPermission(getApplication())) {
 			// Continue without wifi
+			return true;
+		}
+		// In offline Airplane Mode + Bluetooth only, don't block QR pairing waiting for Wi-Fi
+		android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager)
+				getApplication().getApplicationContext()
+						.getSystemService(Context.WIFI_SERVICE);
+		if ((wm == null || !wm.isWifiEnabled()) && isBluetoothSupported()) {
 			return true;
 		}
 		State state = wifiPlugin.getState();
@@ -297,6 +304,7 @@ class AddNearbyContactViewModel extends AndroidViewModel
 		if (bluetoothDecision != BluetoothDecision.ACCEPTED) return;
 		if (hasEnabledBluetooth) return;
 		if (bluetoothPlugin == null || !isBluetoothSupported()) return;
+		bluetoothPlugin.onBluetoothPermissionGranted();
 		State state = bluetoothPlugin.getState();
 		if (state == STARTING_STOPPING || state == DISABLED) {
 			LOG.info("Enabling Bluetooth plugin");

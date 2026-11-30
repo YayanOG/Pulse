@@ -240,6 +240,14 @@ class PulseCapabilityManagerImpl implements PulseCapabilityManager,
 
 	@Override
 	public void updateLocalCapabilities(PulsePeerCapabilities capabilities) {
+		PulsePeerCapabilities prev = this.localCapabilities;
+		if (prev != null &&
+				prev.getNodeFlags() == capabilities.getNodeFlags() &&
+				prev.getMaxSharedKbps() == capabilities.getMaxSharedKbps() &&
+				prev.getCacheSizeMb() == capabilities.getCacheSizeMb() &&
+				prev.getBtWanUuid().equals(capabilities.getBtWanUuid())) {
+			return;
+		}
 		this.localCapabilities = capabilities;
 		if (!dbOpened) return;
 		dbExecutor.execute(new Runnable() {

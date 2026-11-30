@@ -39,6 +39,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -49,14 +52,15 @@ import javax.annotation.Nullable;
 import androidx.core.content.ContextCompat;
 
 /**
- * Unpaired & Bonded Bluetooth Mesh Transport for Pulse:
+ * Adaptive Bluetooth Mesh Transport for Pulse v1.1.0:
  * 1. Dedicated Pulse UUIDs (never touches Briar's classic Bramble Bluetooth UUIDs).
- * 2. Zero-pairing BLE Discovery + BLE L2CAP Connection-Oriented Channels (CoC, API 29+):
- *    Advertises an 8-byte Service Data beacon containing [magic=0x51, nodeFlags, l2capPsm, nodeHash]
- *    so nearby Android phones discover Mobile vs Community Server / Internet Sharing nodes and
- *    connect directly over BLE 2M PHY without manual Bluetooth pairing or system popups.
- * 3. Classic Bluetooth RFCOMM listener & polite sequential bonded-phone probe (strictly skipping
- *    headphones/speakers/wearables and pausing completely during Briar KeyAgreement / QR linking).
+ * 2. Classic EDR RFCOMM prioritized for high-throughput multiplexed tunnels (~1.5-2 Mbps).
+ * 3. BLE Advertising + L2CAP CoC (API 29+) used for fast zero-pairing discovery,
+ *    address/flag exchange, and fallback when Classic EDR isn't available.
+ * 4. Battery-adaptive duty-cycled BLE scanning (SCAN_MODE_LOW_POWER 5s on / 45s off in
+ *    background/battery mode; SCAN_MODE_BALANCED only during active foreground usage).
+ * 5. Strict Briar coexistence: pauses completely during QR/KeyAgreement/ContactExchange
+ *    and yields BLE/RFCOMM probes while Bramble Bluetooth chat sync is active.
  */
 @SuppressLint("MissingPermission")
 public class PulseBluetoothTransport {
@@ -66,12 +70,27 @@ public class PulseBluetoothTransport {
 
 	public static final UUID PULSE_WAN_RFCOMM_UUID =
 			UUID.fromString("d8a4ea10-7c21-4f9b-9b1e-50554c534501");
-	public static final ParcelUuid PULSE_BLE_SERVICE_UUID =
-			ParcelUuid.fromString("00005055-0000-1000-8000-00805F9B34FB");
+	public static final String PULSE_BLE_SERVICE_UUID_STR =
+			"00005055-0000-1000-8000-00805F9B34FB";
+	private static volatile ParcelUuid cachedBleServiceUuid;
+
+	public static ParcelUuid getBleServiceUuid() {
+		ParcelUuid uuid = cachedBleServiceUuid;
+		if (uuid == null) {
+			uuid = ParcelUuid.fromString(PULSE_BLE_SERVICE_UUID_STR);
+			cachedBleServiceUuid = uuid;
+		}
+		return uuid;
+	}
+
+	private static final long LOW_POWER_SCAN_ON_MS = 5_000L;
+	private static final long LOW_POWER_SCAN_OFF_MS = 45_000L;
 
 	public interface SocketHandler {
-		void onBluetoothStreamConnected(String remoteKey, BluetoothSocket socket, boolean incoming);
+		void onBluetoothStreamConnected(String remoteKey, BluetoothSocket socket,
+				PulsePeerNode.LinkType linkType, boolean incoming);
 		boolean isNodeHashConnected(int nodeHash);
+		boolean hasClassicConnectionForNode(int nodeHash);
 	}
 
 	private final Application app;
@@ -79,17 +98,38 @@ public class PulseBluetoothTransport {
 	private final SocketHandler handler;
 	private final AtomicBoolean running = new AtomicBoolean(false);
 	private final AtomicBoolean pausedForBriar = new AtomicBoolean(false);
+	private final AtomicBoolean yieldedForBrambleSync = new AtomicBoolean(false);
+	private final AtomicBoolean preferClassicEdr = new AtomicBoolean(true);
 	private final AtomicInteger advertisedNodeFlags = new AtomicInteger(PulseTunnelProtocol.FLAG_PULSE_NODE);
 	private final AtomicInteger l2capPsm = new AtomicInteger(0);
+	private volatile PulseBatteryManager.PowerTier powerTier =
+			PulseBatteryManager.PowerTier.LOW_POWER_BACKGROUND;
 
 	private final Set<String> activeConnections = Collections.newSetFromMap(new ConcurrentHashMap<>());
 	private final Map<String, Long> nextAllowedAttemptMs = new ConcurrentHashMap<>();
 	private final Map<String, Integer> consecutiveFailures = new ConcurrentHashMap<>();
 
-	private final ExecutorService serverExecutor = Executors.newCachedThreadPool();
-	// Single-threaded outgoing connector prevents flooding Android's global ACL/SDP FIFO queue!
-	private final ExecutorService connectExecutor = Executors.newSingleThreadExecutor();
-	private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+	private final Object adapterWaitLock = new Object();
+
+	private final ExecutorService serverExecutor = new ThreadPoolExecutor(
+			2, 16, 30L, TimeUnit.SECONDS, new SynchronousQueue<>(),
+			r -> {
+				Thread t = new Thread(r, "PulseBtServer");
+				t.setDaemon(true);
+				return t;
+			},
+			new ThreadPoolExecutor.CallerRunsPolicy());
+	// Single-threaded outgoing connector prevents flooding Android's global ACL/SDP FIFO queue
+	private final ExecutorService connectExecutor = Executors.newSingleThreadExecutor(r -> {
+		Thread t = new Thread(r, "PulseBtConnect");
+		t.setDaemon(true);
+		return t;
+	});
+	private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+		Thread t = new Thread(r, "PulseBtSched");
+		t.setDaemon(true);
+		return t;
+	});
 
 	@Nullable
 	private volatile BluetoothServerSocket rfcommServerSocket;
@@ -101,7 +141,10 @@ public class PulseBluetoothTransport {
 	private volatile ScanCallback scanCallback;
 	@Nullable
 	private volatile BroadcastReceiver btStateReceiver;
-	private volatile long lastLegacyClassicScanMs = 0L;
+	@Nullable
+	private volatile ScheduledFuture<?> dutyCycleFuture;
+	@Nullable
+	private volatile ScheduledFuture<?> bondedProbeFuture;
 
 	public PulseBluetoothTransport(Application app, String localNodeId, SocketHandler handler) {
 		this.app = app;
@@ -117,6 +160,23 @@ public class PulseBluetoothTransport {
 		return v == 0 ? 1 : v;
 	}
 
+	public void setPreferClassicEdr(boolean prefer) {
+		this.preferClassicEdr.set(prefer);
+	}
+
+	public void setPowerTier(PulseBatteryManager.PowerTier tier) {
+		if (tier == null || this.powerTier == tier) return;
+		this.powerTier = tier;
+		Log.i(TAG, "Bluetooth PowerTier updated -> " + tier);
+		if (!running.get() || pausedForBriar.get() || yieldedForBrambleSync.get()) return;
+		scheduler.execute(() -> {
+			stopBleDiscoveryInternal();
+			refreshBleAdvertising();
+			scheduleScanCycle();
+			scheduleBondedProbeIfNeeded();
+		});
+	}
+
 	public void start(int initialFlags) {
 		advertisedNodeFlags.set(initialFlags);
 		if (!running.compareAndSet(false, true)) {
@@ -128,23 +188,26 @@ public class PulseBluetoothTransport {
 		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
 			serverExecutor.execute(this::l2capAcceptLoop);
 		}
-		scheduler.scheduleWithFixedDelay(this::probeBondedPhonesPolitely, 8, 45, TimeUnit.SECONDS);
-		// Slight delay so L2CAP server grabs its dynamic PSM before first BLE advertisement
 		scheduler.schedule(() -> {
-			refreshBleAdvertising();
-			startBleScannerIfNeeded();
+			if (!pausedForBriar.get() && !yieldedForBrambleSync.get()) {
+				refreshBleAdvertising();
+				scheduleScanCycle();
+				scheduleBondedProbeIfNeeded();
+			}
 		}, 600, TimeUnit.MILLISECONDS);
 	}
 
 	public void ensureActive(int updatedFlags) {
 		int prev = advertisedNodeFlags.getAndSet(updatedFlags);
-		if (!running.get() || pausedForBriar.get()) return;
+		wakeAdapterWaiters();
+		if (!running.get() || pausedForBriar.get() || yieldedForBrambleSync.get()) return;
 		if (prev != updatedFlags || advertiseCallback == null) {
 			refreshBleAdvertising();
 		}
-		if (scanCallback == null) {
-			startBleScannerIfNeeded();
+		if (scanCallback == null && dutyCycleFuture == null) {
+			scheduleScanCycle();
 		}
+		scheduleBondedProbeIfNeeded();
 	}
 
 	public void setPausedForBriarHandshake(boolean paused) {
@@ -152,6 +215,7 @@ public class PulseBluetoothTransport {
 		if (!changed) return;
 		Log.i(TAG, "Briar Bluetooth handshake coexistence mode: paused=" + paused);
 		if (paused) {
+			cancelScheduledDiscovery();
 			stopBleDiscoveryInternal();
 			BluetoothAdapter adapter = getAdapter();
 			if (adapter != null && hasScanPermission()) {
@@ -160,19 +224,71 @@ public class PulseBluetoothTransport {
 				} catch (Exception ignored) {
 				}
 			}
-		} else if (running.get()) {
+		} else if (running.get() && !yieldedForBrambleSync.get()) {
+			wakeAdapterWaiters();
 			scheduler.schedule(() -> {
-				if (running.get() && !pausedForBriar.get()) {
+				if (running.get() && !pausedForBriar.get() && !yieldedForBrambleSync.get()) {
 					refreshBleAdvertising();
-					startBleScannerIfNeeded();
+					scheduleScanCycle();
+					scheduleBondedProbeIfNeeded();
 				}
 			}, 1500, TimeUnit.MILLISECONDS);
 		}
 	}
 
+	public void setYieldedForBrambleSync(boolean yielded) {
+		boolean changed = yieldedForBrambleSync.getAndSet(yielded) != yielded;
+		if (!changed) return;
+		Log.i(TAG, "Briar Bluetooth sync yield mode: yielded=" + yielded);
+		if (yielded) {
+			cancelScheduledDiscovery();
+			stopBleScanOnly();
+		} else if (running.get() && !pausedForBriar.get()) {
+			scheduler.schedule(() -> {
+				if (running.get() && !pausedForBriar.get() && !yieldedForBrambleSync.get()) {
+					refreshBleAdvertising();
+					scheduleScanCycle();
+				}
+			}, 1500, TimeUnit.MILLISECONDS);
+		}
+	}
+
+	public boolean isPausedForBriar() {
+		return pausedForBriar.get();
+	}
+
+	/**
+	 * Immediately upgrades or connects over Classic EDR RFCOMM when a BLE peer advertises
+	 * a Classic Bluetooth MAC address or matches a bonded phone.
+	 */
+	public void upgradePeerToClassicRfcomm(String btAddress, String peerKey) {
+		if (!running.get() || pausedForBriar.get() || !preferClassicEdr.get()) return;
+		if (!hasConnectPermission() || !BluetoothAdapter.checkBluetoothAddress(btAddress)) return;
+		BluetoothAdapter adapter = getAdapter();
+		if (adapter == null || !adapter.isEnabled()) return;
+		String classicKey = "rfcomm:" + btAddress;
+		if (!canAttemptNow(classicKey, 20_000L)) return;
+		try {
+			BluetoothDevice dev = adapter.getRemoteDevice(btAddress);
+			Log.i(TAG, "Initiating Classic EDR RFCOMM upgrade to " + btAddress + " (" + peerKey + ")");
+			scheduleRfcommConnect(dev, classicKey);
+		} catch (Exception ignored) {
+		}
+	}
+
+	/**
+	 * Triggers an immediate one-shot probe of bonded phones when the user opens Browser or Voice.
+	 */
+	public void probeBondedPhonesNow() {
+		if (!running.get() || pausedForBriar.get() || yieldedForBrambleSync.get()) return;
+		scheduler.execute(this::probeBondedPhonesPolitely);
+	}
+
 	public void stop() {
 		if (!running.compareAndSet(true, false)) return;
+		wakeAdapterWaiters();
 		unregisterBtReceiver();
+		cancelScheduledDiscovery();
 		stopBleDiscoveryInternal();
 		closeQuietly(rfcommServerSocket);
 		closeQuietly(l2capServerSocket);
@@ -184,6 +300,31 @@ public class PulseBluetoothTransport {
 
 	public void markDisconnected(String remoteKey) {
 		if (remoteKey != null) activeConnections.remove(remoteKey);
+	}
+
+	private void wakeAdapterWaiters() {
+		synchronized (adapterWaitLock) {
+			adapterWaitLock.notifyAll();
+		}
+	}
+
+	private void waitForAdapterOrPermission(long maxMs) {
+		synchronized (adapterWaitLock) {
+			try {
+				adapterWaitLock.wait(maxMs);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+		}
+	}
+
+	@Nullable
+	public String getLocalClassicAddressIfAvailable() {
+		BluetoothAdapter adapter = getAdapter();
+		if (adapter == null || !hasConnectPermission()) return null;
+		String addr = AndroidUtils.getBluetoothAddress(app, adapter);
+		return (addr != null && !addr.isEmpty() && BluetoothAdapter.checkBluetoothAddress(addr))
+				? addr : null;
 	}
 
 	@Nullable
@@ -226,24 +367,29 @@ public class PulseBluetoothTransport {
 					String action = intent.getAction();
 					if (BluetoothAdapter.ACTION_STATE_CHANGED.equals(action)) {
 						int st = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR);
-						if (st == BluetoothAdapter.STATE_ON && !pausedForBriar.get()) {
-							Log.i(TAG, "Bluetooth adapter turned ON — restarting BLE mesh discovery");
-							scheduler.schedule(() -> {
-								refreshBleAdvertising();
-								startBleScannerIfNeeded();
-							}, 800, TimeUnit.MILLISECONDS);
+						if (st == BluetoothAdapter.STATE_ON) {
+							wakeAdapterWaiters();
+							if (!pausedForBriar.get() && !yieldedForBrambleSync.get()) {
+								Log.i(TAG, "Bluetooth adapter turned ON — starting adaptive mesh discovery");
+								scheduler.schedule(() -> {
+									refreshBleAdvertising();
+									scheduleScanCycle();
+								}, 800, TimeUnit.MILLISECONDS);
+							}
 						} else if (st == BluetoothAdapter.STATE_OFF) {
 							advertiseCallback = null;
 							scanCallback = null;
+							cancelScheduledDiscovery();
+							closeQuietly(rfcommServerSocket);
+							closeQuietly(l2capServerSocket);
 						}
 					} else if (BluetoothDevice.ACTION_FOUND.equals(action)) {
-						if (pausedForBriar.get()) return;
+						if (pausedForBriar.get() || yieldedForBrambleSync.get()) return;
 						BluetoothDevice dev = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
 						if (dev != null && isPhoneOrComputerDevice(dev)
 								&& dev.getType() != BluetoothDevice.DEVICE_TYPE_LE) {
 							String addr = dev.getAddress();
-							Log.i(TAG, "Classic BT inquiry found phone candidate: " + addr);
-							scheduleRfcommConnect(dev, "classic:" + addr);
+							scheduleRfcommConnect(dev, "rfcomm:" + addr);
 						}
 					}
 				}
@@ -272,14 +418,14 @@ public class PulseBluetoothTransport {
 			try {
 				BluetoothAdapter adapter = getAdapter();
 				if (adapter == null || !adapter.isEnabled() || !hasConnectPermission()) {
-					sleepQuietly(3000);
+					waitForAdapterOrPermission(60_000L);
 					continue;
 				}
 				l2capServerSocket = adapter.listenUsingInsecureL2capChannel();
 				int psm = l2capServerSocket.getPsm();
 				l2capPsm.set(psm);
 				Log.i(TAG, "Pulse BLE L2CAP CoC server listening on dynamic PSM=" + psm);
-				if (!pausedForBriar.get()) {
+				if (!pausedForBriar.get() && !yieldedForBrambleSync.get()) {
 					refreshBleAdvertising();
 				}
 				while (running.get() && adapter.isEnabled()) {
@@ -288,13 +434,14 @@ public class PulseBluetoothTransport {
 					String key = "ble-in:" + remoteAddr + ":" + System.currentTimeMillis();
 					Log.i(TAG, "Accepted incoming BLE L2CAP CoC mesh tunnel from " + remoteAddr);
 					activeConnections.add(key);
-					serverExecutor.execute(() -> handler.onBluetoothStreamConnected(key, sock, true));
+					serverExecutor.execute(() -> handler.onBluetoothStreamConnected(
+							key, sock, PulsePeerNode.LinkType.BLUETOOTH_BLE, true));
 				}
 			} catch (Exception e) {
 				l2capPsm.set(0);
 				closeQuietly(l2capServerSocket);
 				l2capServerSocket = null;
-				sleepQuietly(3500);
+				if (running.get()) waitForAdapterOrPermission(15_000L);
 			}
 		}
 	}
@@ -304,24 +451,25 @@ public class PulseBluetoothTransport {
 			try {
 				BluetoothAdapter adapter = getAdapter();
 				if (adapter == null || !adapter.isEnabled() || !hasConnectPermission()) {
-					sleepQuietly(3500);
+					waitForAdapterOrPermission(60_000L);
 					continue;
 				}
 				rfcommServerSocket = adapter.listenUsingInsecureRfcommWithServiceRecord(
 						"PulseMeshWAN", PULSE_WAN_RFCOMM_UUID);
-				Log.i(TAG, "Pulse Classic RFCOMM server listening on UUID " + PULSE_WAN_RFCOMM_UUID);
+				Log.i(TAG, "Pulse Classic EDR RFCOMM server listening on UUID " + PULSE_WAN_RFCOMM_UUID);
 				while (running.get() && adapter.isEnabled()) {
 					BluetoothSocket sock = rfcommServerSocket.accept();
 					String addr = sock.getRemoteDevice().getAddress();
 					String key = "rfcomm:" + addr;
-					Log.i(TAG, "Accepted incoming Classic RFCOMM mesh tunnel from " + addr);
+					Log.i(TAG, "Accepted incoming Classic EDR RFCOMM tunnel from " + addr);
 					activeConnections.add(key);
-					serverExecutor.execute(() -> handler.onBluetoothStreamConnected(key, sock, true));
+					serverExecutor.execute(() -> handler.onBluetoothStreamConnected(
+							key, sock, PulsePeerNode.LinkType.BLUETOOTH_CLASSIC, true));
 				}
 			} catch (Exception e) {
 				closeQuietly(rfcommServerSocket);
 				rfcommServerSocket = null;
-				sleepQuietly(3500);
+				if (running.get()) waitForAdapterOrPermission(15_000L);
 			}
 		}
 	}
@@ -331,10 +479,7 @@ public class PulseBluetoothTransport {
 		BluetoothAdapter adapter = getAdapter();
 		if (adapter == null || !adapter.isEnabled() || !hasAdvertisePermission()) return;
 		BluetoothLeAdvertiser advertiser = adapter.getBluetoothLeAdvertiser();
-		if (advertiser == null) {
-			Log.w(TAG, "BLE Advertiser not supported on this chipset");
-			return;
-		}
+		if (advertiser == null) return;
 		try {
 			if (advertiseCallback != null) {
 				try {
@@ -347,21 +492,31 @@ public class PulseBluetoothTransport {
 			int psm = l2capPsm.get();
 			byte[] serviceData = encodeBeaconServiceData(flags, psm, localNodeHash);
 
-			boolean highPriority = (flags & (PulseTunnelProtocol.FLAG_INTERNET_UPLINK
-					| PulseTunnelProtocol.NODE_TYPE_COMMUNITY_GATEWAY)) != 0;
+			int advMode;
+			int txPower;
+			if (powerTier == PulseBatteryManager.PowerTier.LOW_POWER_BACKGROUND) {
+				advMode = AdvertiseSettings.ADVERTISE_MODE_LOW_POWER;
+				txPower = AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM;
+			} else if (powerTier == PulseBatteryManager.PowerTier.ACTIVE_HIGH
+					&& (flags & (PulseTunnelProtocol.FLAG_INTERNET_UPLINK
+					| PulseTunnelProtocol.NODE_TYPE_COMMUNITY_GATEWAY)) != 0) {
+				advMode = AdvertiseSettings.ADVERTISE_MODE_BALANCED;
+				txPower = AdvertiseSettings.ADVERTISE_TX_POWER_HIGH;
+			} else {
+				advMode = AdvertiseSettings.ADVERTISE_MODE_BALANCED;
+				txPower = AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM;
+			}
 
 			AdvertiseSettings settings = new AdvertiseSettings.Builder()
-					.setAdvertiseMode(highPriority
-							? AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY
-							: AdvertiseSettings.ADVERTISE_MODE_BALANCED)
+					.setAdvertiseMode(advMode)
 					.setConnectable(true)
 					.setTimeout(0)
-					.setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
+					.setTxPowerLevel(txPower)
 					.build();
 
 			AdvertiseData data = new AdvertiseData.Builder()
-					.addServiceUuid(PULSE_BLE_SERVICE_UUID)
-					.addServiceData(PULSE_BLE_SERVICE_UUID, serviceData)
+					.addServiceUuid(getBleServiceUuid())
+					.addServiceData(getBleServiceUuid(), serviceData)
 					.setIncludeDeviceName(false)
 					.setIncludeTxPowerLevel(false)
 					.build();
@@ -369,12 +524,8 @@ public class PulseBluetoothTransport {
 			advertiseCallback = new AdvertiseCallback() {
 				@Override
 				public void onStartSuccess(AdvertiseSettings settingsInEffect) {
-					boolean isBase = (flags & PulseTunnelProtocol.NODE_TYPE_COMMUNITY_GATEWAY) != 0;
-					boolean sharesNet = (flags & PulseTunnelProtocol.FLAG_INTERNET_UPLINK) != 0;
-					Log.i(TAG, "BLE Advertising ACTIVE (UUID=" + PULSE_BLE_SERVICE_UUID
-							+ ", PSM=" + psm + ", role=" + (isBase ? "COMMUNITY_SERVER" : "MOBILE")
-							+ ", shareInternet=" + sharesNet + ", nodeHash=0x"
-							+ Integer.toHexString(localNodeHash) + ")");
+					Log.i(TAG, "BLE Advertising ACTIVE (tier=" + powerTier
+							+ ", PSM=" + psm + ", nodeHash=0x" + Integer.toHexString(localNodeHash) + ")");
 				}
 
 				@Override
@@ -388,19 +539,67 @@ public class PulseBluetoothTransport {
 		}
 	}
 
-	private synchronized void startBleScannerIfNeeded() {
-		if (!running.get() || pausedForBriar.get() || scanCallback != null) return;
+	private synchronized void cancelScheduledDiscovery() {
+		if (dutyCycleFuture != null) {
+			dutyCycleFuture.cancel(false);
+			dutyCycleFuture = null;
+		}
+		if (bondedProbeFuture != null) {
+			bondedProbeFuture.cancel(false);
+			bondedProbeFuture = null;
+		}
+	}
+
+	private synchronized void scheduleBondedProbeIfNeeded() {
+		if (bondedProbeFuture != null) {
+			bondedProbeFuture.cancel(false);
+			bondedProbeFuture = null;
+		}
+		if (!running.get() || pausedForBriar.get() || yieldedForBrambleSync.get()) return;
+		// Only probe bonded phones periodically when in active foreground/charging tier
+		if (powerTier != PulseBatteryManager.PowerTier.LOW_POWER_BACKGROUND) {
+			bondedProbeFuture = scheduler.scheduleWithFixedDelay(
+					this::probeBondedPhonesPolitely, 4, 60, TimeUnit.SECONDS);
+		}
+	}
+
+	private synchronized void scheduleScanCycle() {
+		if (dutyCycleFuture != null) {
+			dutyCycleFuture.cancel(false);
+			dutyCycleFuture = null;
+		}
+		if (!running.get() || pausedForBriar.get() || yieldedForBrambleSync.get()) return;
+
+		if (powerTier == PulseBatteryManager.PowerTier.LOW_POWER_BACKGROUND) {
+			startBleScannerWithMode(ScanSettings.SCAN_MODE_LOW_POWER, ScanSettings.MATCH_MODE_STICKY);
+			dutyCycleFuture = scheduler.schedule(() -> {
+				stopBleScanOnly();
+				if (running.get() && !pausedForBriar.get() && !yieldedForBrambleSync.get()) {
+					dutyCycleFuture = scheduler.schedule(
+							this::scheduleScanCycle, LOW_POWER_SCAN_OFF_MS, TimeUnit.MILLISECONDS);
+				}
+			}, LOW_POWER_SCAN_ON_MS, TimeUnit.MILLISECONDS);
+		} else {
+			startBleScannerWithMode(ScanSettings.SCAN_MODE_BALANCED, ScanSettings.MATCH_MODE_AGGRESSIVE);
+		}
+	}
+
+	private synchronized void startBleScannerWithMode(int scanMode, int matchMode) {
+		if (!running.get() || pausedForBriar.get() || yieldedForBrambleSync.get()
+				|| scanCallback != null) {
+			return;
+		}
 		BluetoothAdapter adapter = getAdapter();
 		if (adapter == null || !adapter.isEnabled() || !hasScanPermission()) return;
 		BluetoothLeScanner scanner = adapter.getBluetoothLeScanner();
 		if (scanner == null) return;
 		try {
 			ScanFilter filter = new ScanFilter.Builder()
-					.setServiceUuid(PULSE_BLE_SERVICE_UUID)
+					.setServiceUuid(getBleServiceUuid())
 					.build();
 			ScanSettings settings = new ScanSettings.Builder()
-					.setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-					.setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
+					.setScanMode(scanMode)
+					.setMatchMode(matchMode)
 					.build();
 			scanCallback = new ScanCallback() {
 				@Override
@@ -415,20 +614,22 @@ public class PulseBluetoothTransport {
 				}
 			};
 			scanner.startScan(Collections.singletonList(filter), settings, scanCallback);
-			Log.i(TAG, "BLE Scanner ACTIVE for Pulse service " + PULSE_BLE_SERVICE_UUID);
+			String modeLabel = scanMode == ScanSettings.SCAN_MODE_LOW_POWER
+					? "SCAN_MODE_LOW_POWER" : "SCAN_MODE_BALANCED";
+			Log.i(TAG, "BLE Scanner ACTIVE mode=" + modeLabel + " tier=" + powerTier);
 		} catch (Exception e) {
 			Log.w(TAG, "Failed to start BLE scanner: " + e.getMessage());
 		}
 	}
 
 	private void handleBleScanResult(ScanResult result) {
-		if (!running.get() || pausedForBriar.get()) return;
+		if (!running.get() || pausedForBriar.get() || yieldedForBrambleSync.get()) return;
 		BluetoothDevice dev = result.getDevice();
 		if (dev == null) return;
 		String bleAddr = dev.getAddress();
 		int rssi = result.getRssi();
 		ScanRecord record = result.getScanRecord();
-		byte[] svcData = record != null ? record.getServiceData(PULSE_BLE_SERVICE_UUID) : null;
+		byte[] svcData = record != null ? record.getServiceData(getBleServiceUuid()) : null;
 
 		if (svcData != null && svcData.length >= 8 && svcData[0] == BEACON_MAGIC_V101) {
 			int remoteFlags = svcData[1] & 0xFF;
@@ -438,31 +639,29 @@ public class PulseBluetoothTransport {
 					| ((svcData[6] & 0xFF) << 8)
 					| (svcData[7] & 0xFF);
 
-			if (remoteHash == localNodeHash) return; // Ignore own reflection
+			if (remoteHash == localNodeHash) return;
 			if (handler.isNodeHashConnected(remoteHash)) return;
 
 			String peerKey = "node:" + Integer.toHexString(remoteHash);
 			if (!canAttemptNow(peerKey, 12_000L)) return;
 
-			boolean isBase = (remoteFlags & PulseTunnelProtocol.NODE_TYPE_COMMUNITY_GATEWAY) != 0;
-			boolean sharesNet = (remoteFlags & PulseTunnelProtocol.FLAG_INTERNET_UPLINK) != 0;
-			Log.i(TAG, "Discovered Pulse v1.0.1+ BLE peer addr=" + bleAddr
-					+ " rssi=" + rssi + "dBm role=" + (isBase ? "COMMUNITY_SERVER" : "MOBILE")
-					+ " internet=" + sharesNet + " psm=" + remotePsm
-					+ " hash=0x" + Integer.toHexString(remoteHash));
+			Log.i(TAG, "Discovered Pulse BLE peer addr=" + bleAddr
+					+ " rssi=" + rssi + "dBm psm=" + remotePsm
+					+ " hash=0x" + Integer.toHexString(remoteHash)
+					+ " flags=0x" + Integer.toHexString(remoteFlags));
 
+			// Prefer Classic EDR RFCOMM if device is bonded & classic-capable
+			if (preferClassicEdr.get()
+					&& dev.getBondState() == BluetoothDevice.BOND_BONDED
+					&& dev.getType() != BluetoothDevice.DEVICE_TYPE_LE) {
+				scheduleRfcommConnect(dev, "rfcomm:" + bleAddr);
+				return;
+			}
 			if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && remotePsm > 0) {
 				scheduleBleL2capConnect(dev, remotePsm, peerKey);
 			} else if (dev.getType() != BluetoothDevice.DEVICE_TYPE_LE) {
-				scheduleRfcommConnect(dev, peerKey);
+				scheduleRfcommConnect(dev, "rfcomm:" + bleAddr);
 			}
-		} else {
-			// Legacy v1.0.0 Pulse beacon (no serviceData / PSM)
-			String legacyKey = "legacy-ble:" + bleAddr;
-			if (!canAttemptNow(legacyKey, 30_000L)) return;
-			Log.i(TAG, "Discovered legacy Pulse BLE beacon (no L2CAP PSM) at " + bleAddr
-					+ " rssi=" + rssi + "dBm; triggering Classic phone probe");
-			triggerPoliteClassicDiscoveryForLegacyPeer();
 		}
 	}
 
@@ -478,12 +677,13 @@ public class PulseBluetoothTransport {
 			}
 			BluetoothSocket sock = null;
 			try {
-				Log.i(TAG, "Opening unpaired BLE L2CAP CoC socket to " + dev.getAddress() + " PSM=" + psm);
+				Log.i(TAG, "Opening BLE L2CAP CoC discovery/fallback socket to "
+						+ dev.getAddress() + " PSM=" + psm);
 				sock = dev.createInsecureL2capChannel(psm);
 				sock.connect();
 				consecutiveFailures.remove(peerKey);
-				Log.i(TAG, "Connected BLE L2CAP CoC mesh tunnel to " + dev.getAddress());
-				handler.onBluetoothStreamConnected(peerKey, sock, false);
+				handler.onBluetoothStreamConnected(
+						peerKey, sock, PulsePeerNode.LinkType.BLUETOOTH_BLE, false);
 			} catch (Exception e) {
 				Log.w(TAG, "BLE L2CAP connect failed to " + dev.getAddress() + ": " + e.getMessage());
 				activeConnections.remove(peerKey);
@@ -492,37 +692,18 @@ public class PulseBluetoothTransport {
 		});
 	}
 
-	private void triggerPoliteClassicDiscoveryForLegacyPeer() {
-		long now = System.currentTimeMillis();
-		if (now - lastLegacyClassicScanMs < 60_000L) return;
-		lastLegacyClassicScanMs = now;
-		if (pausedForBriar.get() || !hasScanPermission() || !hasConnectPermission()) return;
-		BluetoothAdapter adapter = getAdapter();
-		if (adapter == null || !adapter.isEnabled() || adapter.isDiscovering()) return;
-		try {
-			if (adapter.startDiscovery()) {
-				scheduler.schedule(() -> {
-					try {
-						if (adapter.isDiscovering() && !pausedForBriar.get()) {
-							adapter.cancelDiscovery();
-						}
-					} catch (Exception ignored) {
-					}
-				}, 6, TimeUnit.SECONDS);
-			}
-		} catch (Exception ignored) {
-		}
-	}
-
 	private void probeBondedPhonesPolitely() {
-		if (!running.get() || pausedForBriar.get() || !hasConnectPermission()) return;
+		if (!running.get() || pausedForBriar.get() || yieldedForBrambleSync.get()
+				|| !hasConnectPermission()) {
+			return;
+		}
 		BluetoothAdapter adapter = getAdapter();
 		if (adapter == null || !adapter.isEnabled() || adapter.isDiscovering()) return;
 		try {
 			Set<BluetoothDevice> bonded = adapter.getBondedDevices();
 			if (bonded == null || bonded.isEmpty()) return;
 			for (BluetoothDevice device : bonded) {
-				if (!running.get() || pausedForBriar.get()) break;
+				if (!running.get() || pausedForBriar.get() || yieldedForBrambleSync.get()) break;
 				if (device.getType() == BluetoothDevice.DEVICE_TYPE_LE) continue;
 				if (!isPhoneOrComputerDevice(device)) continue;
 				String key = "rfcomm:" + device.getAddress();
@@ -537,7 +718,7 @@ public class PulseBluetoothTransport {
 
 	private void scheduleRfcommConnect(BluetoothDevice device, String peerKey) {
 		if (!activeConnections.add(peerKey)) return;
-		nextAllowedAttemptMs.put(peerKey, System.currentTimeMillis() + 45_000L);
+		nextAllowedAttemptMs.put(peerKey, System.currentTimeMillis() + 30_000L);
 
 		connectExecutor.execute(() -> {
 			if (!running.get() || pausedForBriar.get() || !hasConnectPermission()) {
@@ -549,8 +730,9 @@ public class PulseBluetoothTransport {
 				sock = device.createInsecureRfcommSocketToServiceRecord(PULSE_WAN_RFCOMM_UUID);
 				sock.connect();
 				consecutiveFailures.remove(peerKey);
-				Log.i(TAG, "Connected Classic RFCOMM mesh tunnel to " + device.getAddress());
-				handler.onBluetoothStreamConnected(peerKey, sock, false);
+				Log.i(TAG, "Connected Classic EDR RFCOMM mesh tunnel to " + device.getAddress());
+				handler.onBluetoothStreamConnected(
+						peerKey, sock, PulsePeerNode.LinkType.BLUETOOTH_CLASSIC, false);
 			} catch (Exception e) {
 				int fails = consecutiveFailures.getOrDefault(peerKey, 0) + 1;
 				consecutiveFailures.put(peerKey, fails);
@@ -597,6 +779,20 @@ public class PulseBluetoothTransport {
 		};
 	}
 
+	private synchronized void stopBleScanOnly() {
+		BluetoothAdapter adapter = getAdapter();
+		if (adapter == null) return;
+		try {
+			if (scanCallback != null && hasScanPermission()) {
+				BluetoothLeScanner sc = adapter.getBluetoothLeScanner();
+				if (sc != null) sc.stopScan(scanCallback);
+			}
+		} catch (Exception ignored) {
+		} finally {
+			scanCallback = null;
+		}
+	}
+
 	private synchronized void stopBleDiscoveryInternal() {
 		BluetoothAdapter adapter = getAdapter();
 		if (adapter == null) return;
@@ -609,15 +805,7 @@ public class PulseBluetoothTransport {
 		} finally {
 			advertiseCallback = null;
 		}
-		try {
-			if (scanCallback != null && hasScanPermission()) {
-				BluetoothLeScanner sc = adapter.getBluetoothLeScanner();
-				if (sc != null) sc.stopScan(scanCallback);
-			}
-		} catch (Exception ignored) {
-		} finally {
-			scanCallback = null;
-		}
+		stopBleScanOnly();
 	}
 
 	private static void closeQuietly(@Nullable BluetoothServerSocket ss) {
@@ -635,14 +823,6 @@ public class PulseBluetoothTransport {
 				s.close();
 			} catch (IOException ignored) {
 			}
-		}
-	}
-
-	private static void sleepQuietly(long ms) {
-		try {
-			Thread.sleep(ms);
-		} catch (InterruptedException e) {
-			Thread.currentThread().interrupt();
 		}
 	}
 }

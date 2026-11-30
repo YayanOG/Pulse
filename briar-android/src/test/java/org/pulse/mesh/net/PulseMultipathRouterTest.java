@@ -1,14 +1,18 @@
 package org.pulse.mesh.net;
 
+import org.junit.BeforeClass;
 import org.junit.Test;
 import org.pulse.mesh.community.CommunityCacheStore;
 import org.pulse.mesh.community.PrivateNetworkFirewall;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.net.InetAddress;
+import java.security.Provider;
+import java.security.Security;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -25,6 +29,17 @@ import static org.junit.Assert.assertTrue;
 import static org.pulse.mesh.net.PulseTunnelProtocol.*;
 
 public class PulseMultipathRouterTest {
+
+	@BeforeClass
+	public static void stripUnixPrngOnWindows() {
+		if (!new File("/dev/urandom").exists()) {
+			for (Provider p : Security.getProviders()) {
+				if (p.getClass().getName().contains("UnixSecureRandomProvider")) {
+					Security.removeProvider(p.getName());
+				}
+			}
+		}
+	}
 
 	private static PulsePeerNode.RelayPolicy allowAllTestPolicy() {
 		return new PulsePeerNode.RelayPolicy() {

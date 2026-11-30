@@ -9,6 +9,174 @@
 
 	<include layout="@layout/toolbar" />
 
+	<!-- Pulse Managed Group Voice Room (Opus Floor Control) -->
+	<com.google.android.material.card.MaterialCardView
+		android:id="@+id/pulseGroupVoicePanel"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:layout_margin="8dp"
+		android:visibility="gone"
+		app:cardBackgroundColor="@color/card_background"
+		app:cardCornerRadius="12dp"
+		app:cardElevation="3dp">
+
+		<LinearLayout
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:orientation="vertical"
+			android:padding="10dp">
+
+			<LinearLayout
+				android:layout_width="match_parent"
+				android:layout_height="wrap_content"
+				android:gravity="center_vertical"
+				android:orientation="horizontal">
+
+				<TextView
+					android:id="@+id/tvGroupVoiceSpeaker"
+					android:layout_width="0dp"
+					android:layout_height="wrap_content"
+					android:layout_weight="1"
+					android:text="@string/pulse_group_voice_idle"
+					android:textSize="13sp"
+					android:textStyle="bold" />
+
+				<TextView
+					android:id="@+id/tvGroupVoiceQueue"
+					android:layout_width="wrap_content"
+					android:layout_height="wrap_content"
+					android:textColor="@color/briar_accent"
+					android:textSize="11sp"
+					android:textStyle="bold" />
+
+				<com.google.android.material.button.MaterialButton
+					android:id="@+id/btnGroupVoiceLeave"
+					style="@style/BriarButtonFlat.Positive.Tiny"
+					android:layout_width="wrap_content"
+					android:layout_height="wrap_content"
+					android:text="✕" />
+			</LinearLayout>
+
+			<HorizontalScrollView
+				android:layout_width="match_parent"
+				android:layout_height="wrap_content"
+				android:layout_marginTop="4dp"
+				android:scrollbars="none">
+
+				<com.google.android.material.chip.ChipGroup
+					android:id="@+id/chipGroupVoiceParticipants"
+					android:layout_width="wrap_content"
+					android:layout_height="wrap_content"
+					app:singleLine="true" />
+			</HorizontalScrollView>
+
+			<LinearLayout
+				android:layout_width="match_parent"
+				android:layout_height="wrap_content"
+				android:layout_marginTop="6dp"
+				android:gravity="center_vertical"
+				android:orientation="horizontal">
+
+				<com.google.android.material.button.MaterialButton
+					android:id="@+id/btnGroupRequestFloor"
+					android:layout_width="0dp"
+					android:layout_height="44dp"
+					android:layout_weight="1"
+					android:text="@string/pulse_group_voice_take_floor"
+					android:textColor="#FFFFFF"
+					android:textSize="12sp"
+					android:textStyle="bold"
+					app:backgroundTint="#0891B2" />
+
+				<com.google.android.material.button.MaterialButton
+					android:id="@+id/btnGroupVoiceMute"
+					style="@style/BriarButtonFlat.Positive.Tiny"
+					android:layout_width="wrap_content"
+					android:layout_height="wrap_content"
+					android:layout_marginStart="4dp"
+					android:text="@string/pulse_voice_mute" />
+
+				<com.google.android.material.button.MaterialButton
+					android:id="@+id/btnGroupVoiceSpeaker"
+					style="@style/BriarButtonFlat.Positive.Tiny"
+					android:layout_width="wrap_content"
+					android:layout_height="wrap_content"
+					android:layout_marginStart="2dp"
+					android:text="@string/pulse_voice_speaker_on" />
+			</LinearLayout>
+
+			<LinearLayout
+				android:id="@+id/rowGroupVoiceAdmin"
+				android:layout_width="match_parent"
+				android:layout_height="wrap_content"
+				android:layout_marginTop="4dp"
+				android:orientation="horizontal"
+				android:visibility="gone">
+
+				<com.google.android.material.button.MaterialButton
+					android:id="@+id/btnGroupAdminRevoke"
+					style="@style/BriarButtonFlat.Positive.Tiny"
+					android:layout_width="wrap_content"
+					android:layout_height="wrap_content"
+					android:text="@string/pulse_group_admin_revoke" />
+
+				<com.google.android.material.button.MaterialButton
+					android:id="@+id/btnGroupAdminMuteAll"
+					style="@style/BriarButtonFlat.Positive.Tiny"
+					android:layout_width="wrap_content"
+					android:layout_height="wrap_content"
+					android:layout_marginStart="8dp"
+					android:text="@string/pulse_group_admin_mute_all" />
+			</LinearLayout>
+		</LinearLayout>
+	</com.google.android.material.card.MaterialCardView>
+
+	<!-- Pulse Video Compression Progress -->
+	<LinearLayout
+		android:id="@+id/pulseVideoProgressBarBox"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:background="@color/card_background"
+		android:gravity="center_vertical"
+		android:orientation="horizontal"
+		android:padding="8dp"
+		android:visibility="gone">
+
+		<ProgressBar
+			android:id="@+id/pbVideoCompress"
+			style="@style/Widget.AppCompat.ProgressBar.Horizontal"
+			android:layout_width="0dp"
+			android:layout_height="wrap_content"
+			android:layout_weight="1"
+			android:max="100" />
+
+		<TextView
+			android:id="@+id/tvVideoCompressLabel"
+			android:layout_width="wrap_content"
+			android:layout_height="wrap_content"
+			android:layout_marginStart="8dp"
+			android:textSize="12sp" />
+
+		<com.google.android.material.button.MaterialButton
+			android:id="@+id/btnCancelVideoCompress"
+			style="@style/BriarButtonFlat.Positive.Tiny"
+			android:layout_width="wrap_content"
+			android:layout_height="wrap_content"
+			android:text="@string/cancel" />
+	</LinearLayout>
+
+	<!-- Pulse Videos Strip -->
+	<androidx.recyclerview.widget.RecyclerView
+		android:id="@+id/rvPulseVideos"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:clipToPadding="false"
+		android:paddingStart="8dp"
+		android:paddingTop="4dp"
+		android:paddingEnd="8dp"
+		android:paddingBottom="4dp"
+		android:visibility="gone" />
+
 	<FrameLayout
 		android:layout_width="match_parent"
 		android:layout_height="0dp"

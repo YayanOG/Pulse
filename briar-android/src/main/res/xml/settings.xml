@@ -15,6 +15,13 @@
 		app:icon="@drawable/ic_connect_without_contact" />
 
 	<Preference
+		android:key="pref_key_pulse_settings"
+		android:summary="@string/pulse_settings_summary"
+		android:title="@string/pulse_settings_title"
+		app:fragment="org.pulse.mesh.settings.PulseSettingsFragment"
+		app:icon="@drawable/ic_connect_without_contact" />
+
+	<Preference
 		android:title="@string/security_settings_title"
 		app:fragment="org.briarproject.briar.android.settings.SecurityFragment"
 		app:icon="@drawable/ic_settings_security" />

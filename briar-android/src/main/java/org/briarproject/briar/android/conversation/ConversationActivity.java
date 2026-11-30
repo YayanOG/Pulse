@@ -1,8 +1,10 @@
 package org.briarproject.briar.android.conversation;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Bundle;
@@ -14,11 +16,14 @@ import android.view.ActionMode;
 import android.view.Menu;
 import android.view.MenuInflater;
 import android.view.MenuItem;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.ImageView;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.snackbar.Snackbar;
 
@@ -35,9 +40,11 @@ import org.briarproject.bramble.api.db.NoSuchContactException;
 import org.briarproject.bramble.api.event.Event;
 import org.briarproject.bramble.api.event.EventBus;
 import org.briarproject.bramble.api.event.EventListener;
+import org.briarproject.bramble.api.lifecycle.IoExecutor;
 import org.briarproject.bramble.api.plugin.event.ContactConnectedEvent;
 import org.briarproject.bramble.api.plugin.event.ContactDisconnectedEvent;
 import org.briarproject.bramble.api.sync.ClientId;
+import org.briarproject.bramble.api.sync.GroupId;
 import org.briarproject.bramble.api.sync.MessageId;
 import org.briarproject.bramble.api.sync.event.MessagesAckedEvent;
 import org.briarproject.bramble.api.sync.event.MessagesSentEvent;
@@ -85,9 +92,19 @@ import org.briarproject.briar.api.introduction.IntroductionManager;
 import org.briarproject.briar.api.messaging.MessagingManager;
 import org.briarproject.briar.api.messaging.PrivateMessageHeader;
 import org.briarproject.briar.api.privategroup.invitation.GroupInvitationManager;
+import org.briarproject.briar.api.pulse.PulseCapabilityManager;
+import org.briarproject.briar.api.pulse.PulseMediaEvent;
+import org.briarproject.briar.api.pulse.PulseMediaItem;
+import org.briarproject.briar.api.pulse.PulseMediaManager;
 import org.briarproject.nullsafety.MethodsNotNullByDefault;
 import org.briarproject.nullsafety.ParametersNotNullByDefault;
+import org.pulse.mesh.media.PulseMediaStripAdapter;
+import org.pulse.mesh.media.PulseVideoCompressor;
+import org.pulse.mesh.media.PulseVideoPlayerActivity;
+import org.pulse.mesh.settings.PulsePreferences;
+import org.pulse.mesh.voice.PulseVoiceSessionManager;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -95,11 +112,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
 
 import javax.inject.Inject;
 
 import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.Nullable;
 import androidx.annotation.UiThread;
 import androidx.appcompat.widget.ActionMenuView;
@@ -191,6 +211,17 @@ public class ConversationActivity extends BriarActivity
 	volatile BlogSharingManager blogSharingManager;
 	@Inject
 	volatile GroupInvitationManager groupInvitationManager;
+	@Inject
+	@IoExecutor
+	volatile Executor ioExecutor;
+	@Inject
+	volatile PulseMediaManager pulseMediaManager;
+	@Inject
+	volatile PulseCapabilityManager pulseCapabilityManager;
+	@Inject
+	volatile PulseVoiceSessionManager pulseVoiceSessionManager;
+	@Inject
+	volatile PulsePreferences pulsePreferences;
 
 	private final Map<MessageId, String> textCache = new ConcurrentHashMap<>();
 	private final Observer<String> contactNameObserver = name -> {
@@ -204,6 +235,35 @@ public class ConversationActivity extends BriarActivity
 	private final ActivityResultLauncher<String> contentLauncher =
 			registerForActivityResult(new GetMultipleImagesAdvanced(),
 					this::onImagesChosen);
+	private final ActivityResultLauncher<String[]> videoPickerLauncher =
+			registerForActivityResult(new ActivityResultContracts.OpenDocument(),
+					this::onVideoChosen);
+	private final ActivityResultLauncher<String> micPermissionLauncher =
+			registerForActivityResult(new ActivityResultContracts.RequestPermission(),
+					granted -> {
+						if (granted) openWalkieTalkiePanel();
+						else Toast.makeText(this, R.string.pulse_mic_permission_needed,
+								Toast.LENGTH_LONG).show();
+					});
+
+	private View walkiePanel;
+	private TextView tvWalkieStatus;
+	private TextView tvWalkieTransport;
+	private MaterialButton btnWalkiePtt;
+	private MaterialButton btnWalkieHandsFree;
+	private MaterialButton btnWalkieMute;
+	private MaterialButton btnWalkieSpeaker;
+	private View videoProgressBox;
+	private ProgressBar pbVideoCompress;
+	private TextView tvVideoCompressLabel;
+	private RecyclerView rvPulseVideos;
+	private PulseMediaStripAdapter pulseVideoAdapter;
+	private final AtomicBoolean videoCompressCancelled = new AtomicBoolean(false);
+	private boolean walkieHandsFreeActive = false;
+	@Nullable
+	private volatile GroupId conversationGroupId;
+	private final PulseVoiceSessionManager.VoiceUiListener voiceUiListener =
+			() -> runOnUiThreadUnlessDestroyed(this::refreshWalkiePanelUi);
 
 	private AttachmentRetriever attachmentRetriever;
 	private ConversationViewModel viewModel;
@@ -307,6 +367,8 @@ public class ConversationActivity extends BriarActivity
 
 		viewModel.getAutoDeleteTimer().observe(this, timer ->
 				sendController.setAutoDeleteTimer(timer));
+
+		initPulseMediaAndWalkie();
 	}
 
 	private void scrollToBottom() {
@@ -331,20 +393,31 @@ public class ConversationActivity extends BriarActivity
 	public void onStart() {
 		super.onStart();
 		eventBus.addListener(this);
+		pulseVoiceSessionManager.addUiListener(voiceUiListener);
 		notificationManager.blockContactNotification(contactId);
 		notificationManager.clearContactNotification(contactId);
 		displayContactOnlineStatus();
 		viewModel.getContactDisplayName().observe(this, contactNameObserver);
 		list.startPeriodicUpdate();
+		refreshPulseVideos();
 	}
 
 	@Override
 	public void onStop() {
 		super.onStop();
 		eventBus.removeListener(this);
+		pulseVoiceSessionManager.removeUiListener(voiceUiListener);
 		notificationManager.unblockContactNotification(contactId);
 		viewModel.getContactDisplayName().removeObserver(contactNameObserver);
 		list.stopPeriodicUpdate();
+	}
+
+	@Override
+	protected void onDestroy() {
+		super.onDestroy();
+		if (walkiePanel != null && walkiePanel.getVisibility() == View.VISIBLE) {
+			pulseVoiceSessionManager.endSession();
+		}
 	}
 
 	@Override
@@ -401,6 +474,12 @@ public class ConversationActivity extends BriarActivity
 		int itemId = item.getItemId();
 		if (itemId == android.R.id.home) {
 			onBackPressed();
+			return true;
+		} else if (itemId == R.id.action_walkie_talkie) {
+			toggleWalkieTalkiePanel();
+			return true;
+		} else if (itemId == R.id.action_send_video) {
+			launchVideoPicker();
 			return true;
 		} else if (itemId == R.id.action_introduction) {
 			Intent intent = new Intent(this, IntroductionActivity.class);
@@ -729,7 +808,225 @@ public class ConversationActivity extends BriarActivity
 					viewModel.recheckFeaturesAndOnboarding(contactId);
 				}
 			}
+		} else if (e instanceof PulseMediaEvent) {
+			PulseMediaEvent pme = (PulseMediaEvent) e;
+			GroupId gid = conversationGroupId;
+			if (gid != null && gid.equals(pme.getItem().getTargetGroupId())) {
+				refreshPulseVideos();
+			}
 		}
+	}
+
+	@SuppressLint("ClickableViewAccessibility")
+	private void initPulseMediaAndWalkie() {
+		walkiePanel = findViewById(R.id.pulseWalkieTalkiePanel);
+		tvWalkieStatus = findViewById(R.id.tvWalkieStatus);
+		tvWalkieTransport = findViewById(R.id.tvWalkieTransport);
+		btnWalkiePtt = findViewById(R.id.btnWalkiePtt);
+		btnWalkieHandsFree = findViewById(R.id.btnWalkieHandsFree);
+		btnWalkieMute = findViewById(R.id.btnWalkieMute);
+		btnWalkieSpeaker = findViewById(R.id.btnWalkieSpeaker);
+		videoProgressBox = findViewById(R.id.pulseVideoProgressBarBox);
+		pbVideoCompress = findViewById(R.id.pbVideoCompress);
+		tvVideoCompressLabel = findViewById(R.id.tvVideoCompressLabel);
+		MaterialButton btnCancelCompress = findViewById(R.id.btnCancelVideoCompress);
+		MaterialButton btnCloseWalkie = findViewById(R.id.btnWalkieClose);
+
+		rvPulseVideos = findViewById(R.id.rvPulseVideos);
+		rvPulseVideos.setLayoutManager(new LinearLayoutManager(
+				this, LinearLayoutManager.HORIZONTAL, false));
+		pulseVideoAdapter = new PulseMediaStripAdapter(item -> {
+			if (!item.isComplete() || item.getLocalFilePath() == null) {
+				Toast.makeText(this, getString(R.string.pulse_video_syncing,
+						item.getProgressPercent()), Toast.LENGTH_SHORT).show();
+				return;
+			}
+			Intent i = new Intent(this, PulseVideoPlayerActivity.class);
+			i.putExtra(PulseVideoPlayerActivity.EXTRA_VIDEO_PATH, item.getLocalFilePath());
+			i.putExtra(PulseVideoPlayerActivity.EXTRA_VIDEO_TITLE, toolbarTitle.getText().toString());
+			startActivity(i);
+		});
+		rvPulseVideos.setAdapter(pulseVideoAdapter);
+
+		btnCancelCompress.setOnClickListener(v -> videoCompressCancelled.set(true));
+		btnCloseWalkie.setOnClickListener(v -> closeWalkieTalkiePanel());
+
+		btnWalkiePtt.setOnTouchListener((v, ev) -> {
+			if (walkieHandsFreeActive) return false;
+			int act = ev.getActionMasked();
+			if (act == MotionEvent.ACTION_DOWN) {
+				v.setPressed(true);
+				pulseVoiceSessionManager.beginTalking();
+				refreshWalkiePanelUi();
+				return true;
+			} else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+				v.setPressed(false);
+				pulseVoiceSessionManager.stopTalking();
+				refreshWalkiePanelUi();
+				return true;
+			}
+			return false;
+		});
+
+		btnWalkieHandsFree.setOnClickListener(v -> {
+			walkieHandsFreeActive = !walkieHandsFreeActive;
+			if (walkieHandsFreeActive) {
+				pulseVoiceSessionManager.beginTalking();
+			} else {
+				pulseVoiceSessionManager.stopTalking();
+			}
+			refreshWalkiePanelUi();
+		});
+
+		btnWalkieMute.setOnClickListener(v -> {
+			boolean next = !pulseVoiceSessionManager.getAudioEngine().isMuted();
+			pulseVoiceSessionManager.getAudioEngine().setMuted(next);
+			refreshWalkiePanelUi();
+		});
+
+		btnWalkieSpeaker.setOnClickListener(v -> {
+			boolean next = !pulseVoiceSessionManager.getAudioEngine().isSpeakerphone();
+			pulseVoiceSessionManager.getAudioEngine().setSpeakerphone(next);
+			refreshWalkiePanelUi();
+		});
+
+		runOnDbThread(() -> {
+			try {
+				conversationGroupId = messagingManager.getConversationId(contactId);
+				refreshPulseVideos();
+			} catch (DbException ignored) {
+			}
+		});
+	}
+
+	private void refreshPulseVideos() {
+		GroupId gid = conversationGroupId;
+		if (gid == null) return;
+		List<PulseMediaItem> media = pulseMediaManager.getMediaForTarget(gid);
+		runOnUiThreadUnlessDestroyed(() -> {
+			if (rvPulseVideos == null || pulseVideoAdapter == null) return;
+			pulseVideoAdapter.submitList(media);
+			rvPulseVideos.setVisibility(media.isEmpty() ? View.GONE : View.VISIBLE);
+		});
+	}
+
+	private void toggleWalkieTalkiePanel() {
+		if (walkiePanel.getVisibility() == View.VISIBLE) {
+			closeWalkieTalkiePanel();
+			return;
+		}
+		if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+				!= PackageManager.PERMISSION_GRANTED) {
+			micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO);
+			return;
+		}
+		openWalkieTalkiePanel();
+	}
+
+	private void openWalkieTalkiePanel() {
+		walkieHandsFreeActive = false;
+		walkiePanel.setVisibility(View.VISIBLE);
+		GroupId gid = conversationGroupId;
+		if (gid != null) {
+			pulseVoiceSessionManager.startOneToOneWalkieTalkie(contactId, gid);
+		} else {
+			runOnDbThread(() -> {
+				try {
+					GroupId resolved = messagingManager.getConversationId(contactId);
+					conversationGroupId = resolved;
+					runOnUiThreadUnlessDestroyed(() -> {
+						pulseVoiceSessionManager.startOneToOneWalkieTalkie(contactId, resolved);
+						refreshWalkiePanelUi();
+					});
+				} catch (DbException ignored) {
+				}
+			});
+		}
+		refreshWalkiePanelUi();
+	}
+
+	private void closeWalkieTalkiePanel() {
+		walkieHandsFreeActive = false;
+		pulseVoiceSessionManager.endSession();
+		if (walkiePanel != null) walkiePanel.setVisibility(View.GONE);
+	}
+
+	private void refreshWalkiePanelUi() {
+		if (walkiePanel == null || walkiePanel.getVisibility() != View.VISIBLE) return;
+		boolean tx = pulseVoiceSessionManager.getAudioEngine().isTransmitting();
+		boolean rx = pulseVoiceSessionManager.isRemoteTalking();
+		boolean muted = pulseVoiceSessionManager.getAudioEngine().isMuted();
+		boolean spk = pulseVoiceSessionManager.getAudioEngine().isSpeakerphone();
+		int kbps = pulsePreferences.getOpusBitrateKbps();
+
+		if (tx) {
+			tvWalkieStatus.setText(getString(R.string.pulse_walkie_talking, kbps));
+		} else if (rx) {
+			tvWalkieStatus.setText(getString(R.string.pulse_walkie_receiving, kbps));
+		} else {
+			tvWalkieStatus.setText(getString(R.string.pulse_walkie_ready_kbps, kbps));
+		}
+		tvWalkieTransport.setText(pulseVoiceSessionManager.getActiveTransportLabel());
+		btnWalkieHandsFree.setText(walkieHandsFreeActive
+				? R.string.pulse_walkie_stop_tx : R.string.pulse_walkie_hands_free);
+		btnWalkieMute.setText(muted ? R.string.pulse_voice_unmute : R.string.pulse_voice_mute);
+		btnWalkieSpeaker.setText(spk ? R.string.pulse_voice_speaker_on : R.string.pulse_voice_speaker_off);
+	}
+
+	private void launchVideoPicker() {
+		if (!pulseCapabilityManager.isPulseContact(contactId)
+				&& !pulseMediaManager.isMediaSupportedForContact(contactId)) {
+			Toast.makeText(this, R.string.pulse_video_classic_briar_notice,
+					Toast.LENGTH_LONG).show();
+		}
+		videoPickerLauncher.launch(new String[]{"video/*"});
+	}
+
+	private void onVideoChosen(@Nullable Uri uri) {
+		if (uri == null) return;
+		videoCompressCancelled.set(false);
+		videoProgressBox.setVisibility(View.VISIBLE);
+		pbVideoCompress.setProgress(0);
+		tvVideoCompressLabel.setText(getString(R.string.pulse_video_compressing, 0));
+
+		ioExecutor.execute(() -> {
+			File tmpOut = new File(getCacheDir(),
+					"pulse_tx_" + System.currentTimeMillis() + ".mp4");
+			try {
+				PulseVideoCompressor.CompressionResult res = PulseVideoCompressor.compress(
+						this, uri, tmpOut,
+						pulsePreferences.getVideoCompressionProfile(),
+						pct -> runOnUiThreadUnlessDestroyed(() -> {
+							pbVideoCompress.setProgress(pct);
+							tvVideoCompressLabel.setText(
+									getString(R.string.pulse_video_compressing, pct));
+						}),
+						videoCompressCancelled);
+
+				GroupId gid = conversationGroupId;
+				if (gid == null) gid = messagingManager.getConversationId(contactId);
+				conversationGroupId = gid;
+				pulseMediaManager.sendVideoToContact(
+						contactId, gid, res.outputFile, res.thumbnailJpeg,
+						res.durationMs, res.width, res.height, "");
+				runOnUiThreadUnlessDestroyed(() -> {
+					videoProgressBox.setVisibility(View.GONE);
+					refreshPulseVideos();
+					Toast.makeText(this, R.string.pulse_video_sent, Toast.LENGTH_SHORT).show();
+				});
+			} catch (Exception e) {
+				runOnUiThreadUnlessDestroyed(() -> {
+					videoProgressBox.setVisibility(View.GONE);
+					Toast.makeText(this, getString(R.string.pulse_video_error, e.getMessage()),
+							Toast.LENGTH_LONG).show();
+				});
+			} finally {
+				if (tmpOut.exists()) {
+					//noinspection ResultOfMethodCallIgnored
+					tmpOut.delete();
+				}
+			}
+		});
 	}
 
 	@UiThread

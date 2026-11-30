@@ -17,6 +17,7 @@ import org.briarproject.bramble.api.plugin.duplex.DuplexPlugin;
 import org.briarproject.bramble.api.plugin.duplex.DuplexTransportConnection;
 import org.briarproject.bramble.api.record.RecordReaderFactory;
 import org.briarproject.bramble.api.record.RecordWriterFactory;
+import org.briarproject.bramble.plugin.bluetooth.BluetoothPlugin;
 import org.briarproject.nullsafety.NotNullByDefault;
 
 import java.io.IOException;
@@ -106,6 +107,11 @@ class KeyAgreementConnector {
 		stopped = true;
 		aliceLatch.countDown();
 		for (KeyAgreementListener l : listeners) l.close();
+		for (DuplexPlugin plugin : pluginManager.getKeyAgreementPlugins()) {
+			if (plugin instanceof BluetoothPlugin) {
+				((BluetoothPlugin) plugin).stopDiscoverAndConnect();
+			}
+		}
 		connectionChooser.stop();
 	}
 

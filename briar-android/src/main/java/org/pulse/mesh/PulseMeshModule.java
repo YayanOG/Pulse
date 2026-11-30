@@ -3,12 +3,17 @@ package org.pulse.mesh;
 import android.app.Application;
 
 import org.briarproject.bramble.api.event.EventBus;
+import org.briarproject.bramble.api.identity.IdentityManager;
 import org.briarproject.bramble.api.lifecycle.LifecycleManager;
+import org.briarproject.bramble.api.plugin.PluginManager;
 import org.briarproject.briar.api.pulse.PulseCapabilityManager;
 import org.pulse.mesh.community.CommunityServerManager;
+import org.pulse.mesh.net.PulseBatteryManager;
 import org.pulse.mesh.net.PulseDtnManager;
 import org.pulse.mesh.net.PulseMeshCoordinator;
 import org.pulse.mesh.net.PulseMultipathRouter;
+import org.pulse.mesh.settings.PulsePreferences;
+import org.pulse.mesh.voice.PulseVoiceAudioEngine;
 
 import javax.inject.Singleton;
 
@@ -24,6 +29,12 @@ public class PulseMeshModule {
 
 	@Provides
 	@Singleton
+	PulseVoiceAudioEngine providePulseVoiceAudioEngine(Application app) {
+		return new PulseVoiceAudioEngine(app);
+	}
+
+	@Provides
+	@Singleton
 	PulseMeshCoordinator providePulseMeshCoordinator(
 			Application app,
 			EventBus eventBus,
@@ -31,9 +42,15 @@ public class PulseMeshModule {
 			PulseMultipathRouter router,
 			CommunityServerManager communityServerManager,
 			PulseDtnManager dtnManager,
-			PulseCapabilityManager capabilityManager) {
+			PulseCapabilityManager capabilityManager,
+			PulsePreferences pulsePreferences,
+			PulseBatteryManager batteryManager,
+			PluginManager pluginManager,
+			IdentityManager identityManager) {
 		PulseMeshCoordinator coordinator = new PulseMeshCoordinator(
-				app, eventBus, router, communityServerManager, dtnManager, capabilityManager);
+				app, eventBus, router, communityServerManager, dtnManager,
+				capabilityManager, pulsePreferences, batteryManager,
+				pluginManager, identityManager);
 		lifecycleManager.registerService(coordinator);
 		return coordinator;
 	}

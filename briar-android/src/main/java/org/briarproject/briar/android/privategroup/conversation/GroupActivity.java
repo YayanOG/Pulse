@@ -1,13 +1,28 @@
 package org.briarproject.briar.android.privategroup.conversation;
 
+import android.Manifest;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Bundle;
 import android.view.Menu;
 import android.view.MenuInflater;
 import android.view.MenuItem;
+import android.view.View;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+import android.widget.Toast;
 
+import com.google.android.material.button.MaterialButton;
+import com.google.android.material.chip.Chip;
+import com.google.android.material.chip.ChipGroup;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
+import org.briarproject.bramble.api.contact.ContactId;
+import org.briarproject.bramble.api.event.Event;
+import org.briarproject.bramble.api.event.EventBus;
+import org.briarproject.bramble.api.event.EventListener;
+import org.briarproject.bramble.api.lifecycle.IoExecutor;
 import org.briarproject.briar.R;
 import org.briarproject.briar.android.activity.ActivityComponent;
 import org.briarproject.briar.android.privategroup.creation.GroupInviteActivity;
@@ -16,14 +31,38 @@ import org.briarproject.briar.android.privategroup.reveal.RevealContactsActivity
 import org.briarproject.briar.android.threaded.ThreadListActivity;
 import org.briarproject.briar.android.threaded.ThreadListViewModel;
 import org.briarproject.briar.android.widget.LinkDialogFragment;
+import org.briarproject.briar.api.privategroup.GroupMember;
+import org.briarproject.briar.api.privategroup.PrivateGroup;
+import org.briarproject.briar.api.pulse.PulseMediaEvent;
+import org.briarproject.briar.api.pulse.PulseMediaItem;
+import org.briarproject.briar.api.pulse.PulseMediaManager;
 import org.briarproject.nullsafety.MethodsNotNullByDefault;
 import org.briarproject.nullsafety.ParametersNotNullByDefault;
+import org.pulse.mesh.media.PulseMediaStripAdapter;
+import org.pulse.mesh.media.PulseVideoCompressor;
+import org.pulse.mesh.media.PulseVideoPlayerActivity;
+import org.pulse.mesh.settings.PulsePreferences;
+import org.pulse.mesh.voice.PulseGroupFloorController;
+import org.pulse.mesh.voice.PulseVoiceSessionManager;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.annotation.Nullable;
 import javax.inject.Inject;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.widget.Toolbar;
+import androidx.core.content.ContextCompat;
 import androidx.lifecycle.ViewModelProvider;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 
 import static android.view.View.GONE;
 import static android.view.View.VISIBLE;
@@ -35,12 +74,56 @@ import static org.briarproject.nullsafety.NullSafety.requireNonNull;
 @MethodsNotNullByDefault
 @ParametersNotNullByDefault
 public class GroupActivity extends
-		ThreadListActivity<GroupMessageItem, GroupMessageAdapter> {
+		ThreadListActivity<GroupMessageItem, GroupMessageAdapter>
+		implements EventListener {
 
 	@Inject
 	ViewModelProvider.Factory viewModelFactory;
+	@Inject
+	EventBus eventBus;
+	@Inject
+	@IoExecutor
+	Executor ioExecutor;
+	@Inject
+	PulseMediaManager pulseMediaManager;
+	@Inject
+	PulseVoiceSessionManager pulseVoiceSessionManager;
+	@Inject
+	PulsePreferences pulsePreferences;
 
 	private GroupViewModel viewModel;
+	private View groupVoicePanel;
+	private TextView tvGroupVoiceSpeaker;
+	private TextView tvGroupVoiceQueue;
+	private ChipGroup chipGroupVoiceParticipants;
+	private MaterialButton btnGroupRequestFloor;
+	private MaterialButton btnGroupVoiceMute;
+	private MaterialButton btnGroupVoiceSpeaker;
+	private View rowGroupVoiceAdmin;
+	private View videoProgressBox;
+	private ProgressBar pbVideoCompress;
+	private TextView tvVideoCompressLabel;
+	private RecyclerView rvPulseVideos;
+	private PulseMediaStripAdapter pulseVideoAdapter;
+	private final AtomicBoolean videoCompressCancelled = new AtomicBoolean(false);
+	private boolean isGroupCreator = false;
+	private String creatorAuthorHex = "";
+	private final List<ContactId> pulseMemberContacts = new ArrayList<>();
+	private final Map<String, String> memberNames = new LinkedHashMap<>();
+
+	private final PulseVoiceSessionManager.VoiceUiListener voiceUiListener =
+			() -> runOnUiThreadUnlessDestroyed(this::refreshGroupVoiceUi);
+
+	private final ActivityResultLauncher<String[]> videoPickerLauncher =
+			registerForActivityResult(new ActivityResultContracts.OpenDocument(),
+					this::onVideoChosen);
+	private final ActivityResultLauncher<String> micPermissionLauncher =
+			registerForActivityResult(new ActivityResultContracts.RequestPermission(),
+					granted -> {
+						if (granted) openGroupVoicePanel();
+						else Toast.makeText(this, R.string.pulse_mic_permission_needed,
+								Toast.LENGTH_LONG).show();
+					});
 
 	@Override
 	public void injectActivity(ActivityComponent component) {
@@ -74,10 +157,28 @@ public class GroupActivity extends
 
 		String groupName = getIntent().getStringExtra(GROUP_NAME);
 		if (groupName != null) setTitle(groupName);
-		observeOnce(viewModel.getPrivateGroup(), this, privateGroup ->
-				setTitle(privateGroup.getName())
-		);
-		observeOnce(viewModel.isCreator(), this, adapter::setIsCreator);
+		observeOnce(viewModel.getPrivateGroup(), this, privateGroup -> {
+			setTitle(privateGroup.getName());
+			creatorAuthorHex = toHex(privateGroup.getCreator().getId().getBytes());
+		});
+		observeOnce(viewModel.isCreator(), this, creator -> {
+			isGroupCreator = creator;
+			adapter.setIsCreator(creator);
+			if (rowGroupVoiceAdmin != null) {
+				rowGroupVoiceAdmin.setVisibility(creator ? VISIBLE : GONE);
+			}
+		});
+		viewModel.getGroupMembers().observe(this, members -> {
+			pulseMemberContacts.clear();
+			memberNames.clear();
+			for (GroupMember m : members) {
+				memberNames.put(toHex(m.getAuthor().getId().getBytes()),
+						m.getAuthor().getName());
+				if (m.getContactId() != null) {
+					pulseMemberContacts.add(m.getContactId());
+				}
+			}
+		});
 
 		// start with group disabled and enable when not dissolved
 		setGroupEnabled(false);
@@ -86,6 +187,41 @@ public class GroupActivity extends
 			// only show dialog when no prior state
 			if (dissolved && state == null) onGroupDissolved();
 		});
+
+		initPulseGroupMediaAndVoice();
+	}
+
+	@Override
+	public void onStart() {
+		super.onStart();
+		eventBus.addListener(this);
+		pulseVoiceSessionManager.addUiListener(voiceUiListener);
+		refreshPulseVideos();
+	}
+
+	@Override
+	public void onStop() {
+		super.onStop();
+		eventBus.removeListener(this);
+		pulseVoiceSessionManager.removeUiListener(voiceUiListener);
+	}
+
+	@Override
+	protected void onDestroy() {
+		super.onDestroy();
+		if (groupVoicePanel != null && groupVoicePanel.getVisibility() == VISIBLE) {
+			pulseVoiceSessionManager.endSession();
+		}
+	}
+
+	@Override
+	public void eventOccurred(Event e) {
+		if (e instanceof PulseMediaEvent) {
+			PulseMediaEvent pme = (PulseMediaEvent) e;
+			if (groupId.equals(pme.getItem().getTargetGroupId())) {
+				refreshPulseVideos();
+			}
+		}
 	}
 
 	@Override
@@ -108,7 +244,13 @@ public class GroupActivity extends
 	@Override
 	public boolean onOptionsItemSelected(MenuItem item) {
 		int itemId = item.getItemId();
-		if (itemId == R.id.action_group_member_list) {
+		if (itemId == R.id.action_group_voice) {
+			toggleGroupVoicePanel();
+			return true;
+		} else if (itemId == R.id.action_send_video) {
+			videoPickerLauncher.launch(new String[]{"video/*"});
+			return true;
+		} else if (itemId == R.id.action_group_member_list) {
 			Intent i = new Intent(this, GroupMemberListActivity.class);
 			i.putExtra(GROUP_ID, groupId.getBytes());
 			startActivity(i);
@@ -213,6 +355,191 @@ public class GroupActivity extends
 		builder.setMessage(getString(R.string.groups_dissolved_dialog_message));
 		builder.setNeutralButton(R.string.ok, null);
 		builder.show();
+	}
+
+	private void initPulseGroupMediaAndVoice() {
+		groupVoicePanel = findViewById(R.id.pulseGroupVoicePanel);
+		tvGroupVoiceSpeaker = findViewById(R.id.tvGroupVoiceSpeaker);
+		tvGroupVoiceQueue = findViewById(R.id.tvGroupVoiceQueue);
+		chipGroupVoiceParticipants = findViewById(R.id.chipGroupVoiceParticipants);
+		btnGroupRequestFloor = findViewById(R.id.btnGroupRequestFloor);
+		btnGroupVoiceMute = findViewById(R.id.btnGroupVoiceMute);
+		btnGroupVoiceSpeaker = findViewById(R.id.btnGroupVoiceSpeaker);
+		rowGroupVoiceAdmin = findViewById(R.id.rowGroupVoiceAdmin);
+		MaterialButton btnLeave = findViewById(R.id.btnGroupVoiceLeave);
+		MaterialButton btnRevoke = findViewById(R.id.btnGroupAdminRevoke);
+		MaterialButton btnMuteAll = findViewById(R.id.btnGroupAdminMuteAll);
+
+		videoProgressBox = findViewById(R.id.pulseVideoProgressBarBox);
+		pbVideoCompress = findViewById(R.id.pbVideoCompress);
+		tvVideoCompressLabel = findViewById(R.id.tvVideoCompressLabel);
+		MaterialButton btnCancelCompress = findViewById(R.id.btnCancelVideoCompress);
+
+		rvPulseVideos = findViewById(R.id.rvPulseVideos);
+		rvPulseVideos.setLayoutManager(new LinearLayoutManager(
+				this, LinearLayoutManager.HORIZONTAL, false));
+		pulseVideoAdapter = new PulseMediaStripAdapter(item -> {
+			if (!item.isComplete() || item.getLocalFilePath() == null) {
+				Toast.makeText(this, getString(R.string.pulse_video_syncing,
+						item.getProgressPercent()), Toast.LENGTH_SHORT).show();
+				return;
+			}
+			Intent i = new Intent(this, PulseVideoPlayerActivity.class);
+			i.putExtra(PulseVideoPlayerActivity.EXTRA_VIDEO_PATH, item.getLocalFilePath());
+			i.putExtra(PulseVideoPlayerActivity.EXTRA_VIDEO_TITLE,
+					getTitle() != null ? getTitle().toString() : "");
+			startActivity(i);
+		});
+		rvPulseVideos.setAdapter(pulseVideoAdapter);
+		btnCancelCompress.setOnClickListener(v -> videoCompressCancelled.set(true));
+
+		btnLeave.setOnClickListener(v -> closeGroupVoicePanel());
+		btnGroupRequestFloor.setOnClickListener(v -> {
+			if (pulseVoiceSessionManager.getAudioEngine().isTransmitting()) {
+				pulseVoiceSessionManager.stopTalking();
+			} else {
+				pulseVoiceSessionManager.beginTalking();
+			}
+			refreshGroupVoiceUi();
+		});
+		btnGroupVoiceMute.setOnClickListener(v -> {
+			boolean next = !pulseVoiceSessionManager.getAudioEngine().isMuted();
+			pulseVoiceSessionManager.getAudioEngine().setMuted(next);
+			refreshGroupVoiceUi();
+		});
+		btnGroupVoiceSpeaker.setOnClickListener(v -> {
+			boolean next = !pulseVoiceSessionManager.getAudioEngine().isSpeakerphone();
+			pulseVoiceSessionManager.getAudioEngine().setSpeakerphone(next);
+			refreshGroupVoiceUi();
+		});
+		btnRevoke.setOnClickListener(v -> pulseVoiceSessionManager.adminRevokeGroupFloor(groupId));
+		btnMuteAll.setOnClickListener(v -> pulseVoiceSessionManager.adminMuteAllGroup(groupId));
+	}
+
+	private void refreshPulseVideos() {
+		List<PulseMediaItem> media = pulseMediaManager.getMediaForTarget(groupId);
+		runOnUiThreadUnlessDestroyed(() -> {
+			if (rvPulseVideos == null || pulseVideoAdapter == null) return;
+			pulseVideoAdapter.submitList(media);
+			rvPulseVideos.setVisibility(media.isEmpty() ? GONE : VISIBLE);
+		});
+	}
+
+	private void toggleGroupVoicePanel() {
+		if (groupVoicePanel.getVisibility() == VISIBLE) {
+			closeGroupVoicePanel();
+			return;
+		}
+		if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+				!= PackageManager.PERMISSION_GRANTED) {
+			micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO);
+			return;
+		}
+		openGroupVoicePanel();
+	}
+
+	private void openGroupVoicePanel() {
+		groupVoicePanel.setVisibility(VISIBLE);
+		rowGroupVoiceAdmin.setVisibility(isGroupCreator ? VISIBLE : GONE);
+		String creator = creatorAuthorHex.isEmpty()
+				? pulseVoiceSessionManager.getLocalAuthorHex() : creatorAuthorHex;
+		pulseVoiceSessionManager.startGroupVoiceSession(
+				groupId, pulseMemberContacts, creator, memberNames);
+		refreshGroupVoiceUi();
+	}
+
+	private void closeGroupVoicePanel() {
+		pulseVoiceSessionManager.endSession();
+		if (groupVoicePanel != null) groupVoicePanel.setVisibility(GONE);
+	}
+
+	private void refreshGroupVoiceUi() {
+		if (groupVoicePanel == null || groupVoicePanel.getVisibility() != VISIBLE) return;
+		String creator = creatorAuthorHex.isEmpty()
+				? pulseVoiceSessionManager.getLocalAuthorHex() : creatorAuthorHex;
+		PulseGroupFloorController ctrl = pulseVoiceSessionManager.getOrCreateGroupController(
+				groupId, creator, memberNames);
+		String speaker = ctrl.getCurrentSpeakerName();
+		if (speaker != null && !speaker.isEmpty()) {
+			tvGroupVoiceSpeaker.setText(getString(R.string.pulse_group_voice_speaking, speaker));
+		} else {
+			tvGroupVoiceSpeaker.setText(R.string.pulse_group_voice_idle);
+		}
+		tvGroupVoiceQueue.setText(getString(R.string.pulse_group_voice_queue, ctrl.getQueueSize()));
+
+		boolean tx = pulseVoiceSessionManager.getAudioEngine().isTransmitting();
+		btnGroupRequestFloor.setText(tx
+				? R.string.pulse_group_voice_release_floor
+				: R.string.pulse_group_voice_take_floor);
+		boolean muted = pulseVoiceSessionManager.getAudioEngine().isMuted();
+		boolean spk = pulseVoiceSessionManager.getAudioEngine().isSpeakerphone();
+		btnGroupVoiceMute.setText(muted ? R.string.pulse_voice_unmute : R.string.pulse_voice_mute);
+		btnGroupVoiceSpeaker.setText(spk ? R.string.pulse_voice_speaker_on : R.string.pulse_voice_speaker_off);
+
+		chipGroupVoiceParticipants.removeAllViews();
+		String currentSpeakerId = ctrl.getCurrentSpeakerId();
+		for (PulseGroupFloorController.Participant p : ctrl.getParticipants()) {
+			Chip chip = new Chip(this);
+			String prefix = p.authorId.equals(currentSpeakerId) ? "🎙 "
+					: (p.muted || p.adminMuted ? "🔇 " : "👤 ");
+			chip.setText(prefix + p.displayName);
+			chip.setTextSize(11f);
+			if (isGroupCreator && !p.authorId.equals(pulseVoiceSessionManager.getLocalAuthorHex())) {
+				chip.setOnClickListener(v -> pulseVoiceSessionManager.adminToggleMuteParticipant(
+						groupId, p.authorId, !p.adminMuted));
+			}
+			chipGroupVoiceParticipants.addView(chip);
+		}
+	}
+
+	private void onVideoChosen(@Nullable Uri uri) {
+		if (uri == null) return;
+		videoCompressCancelled.set(false);
+		videoProgressBox.setVisibility(VISIBLE);
+		pbVideoCompress.setProgress(0);
+		tvVideoCompressLabel.setText(getString(R.string.pulse_video_compressing, 0));
+
+		ioExecutor.execute(() -> {
+			File tmpOut = new File(getCacheDir(),
+					"pulse_grp_" + System.currentTimeMillis() + ".mp4");
+			try {
+				PulseVideoCompressor.CompressionResult res = PulseVideoCompressor.compress(
+						this, uri, tmpOut,
+						pulsePreferences.getVideoCompressionProfile(),
+						pct -> runOnUiThreadUnlessDestroyed(() -> {
+							pbVideoCompress.setProgress(pct);
+							tvVideoCompressLabel.setText(
+									getString(R.string.pulse_video_compressing, pct));
+						}),
+						videoCompressCancelled);
+
+				pulseMediaManager.sendVideoToGroup(
+						groupId, pulseMemberContacts, res.outputFile, res.thumbnailJpeg,
+						res.durationMs, res.width, res.height, "");
+				runOnUiThreadUnlessDestroyed(() -> {
+					videoProgressBox.setVisibility(GONE);
+					refreshPulseVideos();
+					Toast.makeText(this, R.string.pulse_video_sent, Toast.LENGTH_SHORT).show();
+				});
+			} catch (Exception e) {
+				runOnUiThreadUnlessDestroyed(() -> {
+					videoProgressBox.setVisibility(GONE);
+					Toast.makeText(this, getString(R.string.pulse_video_error, e.getMessage()),
+							Toast.LENGTH_LONG).show();
+				});
+			} finally {
+				if (tmpOut.exists()) {
+					//noinspection ResultOfMethodCallIgnored
+					tmpOut.delete();
+				}
+			}
+		});
+	}
+
+	private static String toHex(byte[] bytes) {
+		StringBuilder sb = new StringBuilder(bytes.length * 2);
+		for (byte b : bytes) sb.append(String.format("%02x", b & 0xFF));
+		return sb.toString();
 	}
 
 }

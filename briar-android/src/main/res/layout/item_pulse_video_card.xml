@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
+	xmlns:app="http://schemas.android.com/apk/res-auto"
+	android:layout_width="136dp"
+	android:layout_height="94dp"
+	android:layout_marginEnd="8dp"
+	app:cardBackgroundColor="@color/card_background"
+	app:cardCornerRadius="10dp"
+	app:cardElevation="2dp">
+
+	<FrameLayout
+		android:layout_width="match_parent"
+		android:layout_height="match_parent">
+
+		<ImageView
+			android:id="@+id/ivVideoThumb"
+			android:layout_width="match_parent"
+			android:layout_height="match_parent"
+			android:background="#101E2B"
+			android:contentDescription="@string/pulse_video_play_desc"
+			android:scaleType="centerCrop" />
+
+		<View
+			android:layout_width="match_parent"
+			android:layout_height="match_parent"
+			android:background="#55000000" />
+
+		<TextView
+			android:id="@+id/tvVideoPlayIcon"
+			android:layout_width="36dp"
+			android:layout_height="36dp"
+			android:layout_gravity="center"
+			android:background="@drawable/pulse_round_overlay"
+			android:gravity="center"
+			android:text="▶"
+			android:textColor="@android:color/white"
+			android:textSize="16sp" />
+
+		<TextView
+			android:id="@+id/tvVideoMeta"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:layout_gravity="bottom"
+			android:background="#99000000"
+			android:ellipsize="end"
+			android:maxLines="1"
+			android:paddingStart="6dp"
+			android:paddingTop="3dp"
+			android:paddingEnd="6dp"
+			android:paddingBottom="3dp"
+			android:textColor="@android:color/white"
+			android:textSize="10sp" />
+
+		<ProgressBar
+			android:id="@+id/pbVideoTransfer"
+			style="@style/Widget.AppCompat.ProgressBar.Horizontal"
+			android:layout_width="match_parent"
+			android:layout_height="3dp"
+			android:layout_gravity="bottom"
+			android:max="100"
+			android:visibility="gone" />
+	</FrameLayout>
+
+</com.google.android.material.card.MaterialCardView>

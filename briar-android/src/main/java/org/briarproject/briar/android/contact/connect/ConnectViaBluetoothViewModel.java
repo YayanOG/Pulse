@@ -158,6 +158,7 @@ class ConnectViaBluetoothViewModel extends DbViewModel implements
 		state.setEvent(new Connecting());
 
 		bluetoothPlugin.disablePolling();
+		bluetoothPlugin.onBluetoothPermissionGranted();
 		pluginManager.setPluginEnabled(ID, true);
 		ioExecutor.execute(() -> {
 			try {
@@ -179,6 +180,8 @@ class ConnectViaBluetoothViewModel extends DbViewModel implements
 					}
 					if (isNullOrEmpty(uuid)) {
 						LOG.warning("PROP_UUID missing for contact");
+						state.postEvent(new ConnectViaBluetoothState.Error(
+								R.string.connect_via_bluetooth_error));
 						return;
 					}
 					DuplexTransportConnection conn = bluetoothPlugin

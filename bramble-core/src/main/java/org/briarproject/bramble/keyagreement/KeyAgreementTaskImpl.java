@@ -23,6 +23,7 @@ import org.briarproject.nullsafety.MethodsNotNullByDefault;
 import org.briarproject.nullsafety.ParametersNotNullByDefault;
 
 import java.io.IOException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
 
 import javax.inject.Inject;
@@ -47,6 +48,7 @@ class KeyAgreementTaskImpl extends Thread implements KeyAgreementTask,
 
 	private Payload localPayload;
 	private Payload remotePayload;
+	private final AtomicBoolean stoppedListening = new AtomicBoolean(false);
 
 	@Inject
 	KeyAgreementTaskImpl(CryptoComponent crypto,
@@ -75,7 +77,7 @@ class KeyAgreementTaskImpl extends Thread implements KeyAgreementTask,
 
 	@Override
 	public synchronized void stopListening() {
-		if (localPayload != null) {
+		if (localPayload != null && stoppedListening.compareAndSet(false, true)) {
 			if (remotePayload == null) connector.stopListening();
 			else interrupt();
 			eventBus.broadcast(new KeyAgreementStoppedListeningEvent());

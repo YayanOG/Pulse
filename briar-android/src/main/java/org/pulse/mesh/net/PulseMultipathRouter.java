@@ -15,7 +15,8 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -26,6 +27,7 @@ import javax.inject.Inject;
 import javax.inject.Singleton;
 import javax.net.SocketFactory;
 
+import okhttp3.ConnectionPool;
 import okhttp3.Dns;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -83,16 +85,28 @@ public class PulseMultipathRouter {
 		public final long contentLength;
 		public final InputStream bodyStream;
 		public final boolean servedFromMesh;
+		public final String etag;
+		public final String cacheControl;
 
 		public HttpFetchResult(int statusCode, String contentType,
 				String contentEncoding, long contentLength,
 				InputStream bodyStream, boolean servedFromMesh) {
+			this(statusCode, contentType, contentEncoding, contentLength,
+					bodyStream, servedFromMesh, "", "");
+		}
+
+		public HttpFetchResult(int statusCode, String contentType,
+				String contentEncoding, long contentLength,
+				InputStream bodyStream, boolean servedFromMesh,
+				@Nullable String etag, @Nullable String cacheControl) {
 			this.statusCode = statusCode;
 			this.contentType = contentType == null ? "application/octet-stream" : contentType;
 			this.contentEncoding = contentEncoding == null ? "" : contentEncoding;
 			this.contentLength = contentLength;
 			this.bodyStream = bodyStream;
 			this.servedFromMesh = servedFromMesh;
+			this.etag = etag == null ? "" : etag;
+			this.cacheControl = cacheControl == null ? "" : cacheControl;
 		}
 
 		public String getCleanMimeType() {
@@ -114,8 +128,16 @@ public class PulseMultipathRouter {
 	}
 
 	private final Map<String, PulsePeerNode> peers = new ConcurrentHashMap<>();
+	private final Map<PulsePeerNode, OkHttpClient> peerClients = new ConcurrentHashMap<>();
 	private final CopyOnWriteArrayList<StatusListener> listeners = new CopyOnWriteArrayList<>();
-	private final ExecutorService raidExecutor = Executors.newCachedThreadPool();
+	private final ExecutorService raidExecutor = new ThreadPoolExecutor(
+			2, 16, 30L, TimeUnit.SECONDS, new SynchronousQueue<>(),
+			r -> {
+				Thread t = new Thread(r, "PulseRaidWorker");
+				t.setDaemon(true);
+				return t;
+			},
+			new ThreadPoolExecutor.CallerRunsPolicy());
 	private final AtomicBoolean shareInternetEnabled = new AtomicBoolean(false);
 	private final AtomicInteger dtnPendingCount = new AtomicInteger(0);
 	private final AtomicInteger tunnelRoundRobin = new AtomicInteger(0);
@@ -185,11 +207,13 @@ public class PulseMultipathRouter {
 	public void registerPeer(PulsePeerNode peer) {
 		PulsePeerNode previous = peers.put(peer.getPeerId(), peer);
 		if (previous != null && previous != peer) {
+			peerClients.remove(previous);
 			previous.setDisconnectListener(null);
 			previous.close();
 		}
-		peer.setDisconnectListener(p -> {
+		peer.addDisconnectListener(p -> {
 			peers.remove(p.getPeerId(), p);
+			peerClients.remove(p);
 			notifyListeners();
 		});
 		notifyListeners();
@@ -198,6 +222,7 @@ public class PulseMultipathRouter {
 	public void unregisterPeer(String peerId) {
 		PulsePeerNode removed = peers.remove(peerId);
 		if (removed != null) {
+			peerClients.remove(removed);
 			removed.setDisconnectListener(null);
 			removed.close();
 		}
@@ -338,39 +363,42 @@ public class PulseMultipathRouter {
 	}
 
 	public OkHttpClient createTunnelClientForPeer(PulsePeerNode peer) {
-		SocketFactory sf = new SocketFactory() {
-			@Override
-			public Socket createSocket() throws IOException {
-				return peer.createUnconnectedBlindTunnelSocket();
-			}
+		return peerClients.computeIfAbsent(peer, p -> {
+			SocketFactory sf = new SocketFactory() {
+				@Override
+				public Socket createSocket() throws IOException {
+					return p.createUnconnectedBlindTunnelSocket();
+				}
 
-			@Override
-			public Socket createSocket(String host, int port) throws IOException {
-				return peer.openBlindTunnelSocket(host, port, 15_000);
-			}
+				@Override
+				public Socket createSocket(String host, int port) throws IOException {
+					return p.openBlindTunnelSocket(host, port, 15_000);
+				}
 
-			@Override
-			public Socket createSocket(String host, int port, InetAddress localHost, int localPort)
-					throws IOException {
-				return peer.openBlindTunnelSocket(host, port, 15_000);
-			}
+				@Override
+				public Socket createSocket(String host, int port, InetAddress localHost, int localPort)
+						throws IOException {
+					return p.openBlindTunnelSocket(host, port, 15_000);
+				}
 
-			@Override
-			public Socket createSocket(InetAddress host, int port) throws IOException {
-				return peer.openBlindTunnelSocket(host.getHostName(), port, 15_000);
-			}
+				@Override
+				public Socket createSocket(InetAddress host, int port) throws IOException {
+					return p.openBlindTunnelSocket(host.getHostName(), port, 15_000);
+				}
 
-			@Override
-			public Socket createSocket(InetAddress address, int port,
-					InetAddress localAddress, int localPort) throws IOException {
-				return peer.openBlindTunnelSocket(address.getHostName(), port, 15_000);
-			}
-		};
-		return directClient.newBuilder()
-				.dns(hostname -> Collections.singletonList(
-						InetAddress.getByAddress(hostname, new byte[]{10, (byte) 254, 0, 1})))
-				.socketFactory(sf)
-				.build();
+				@Override
+				public Socket createSocket(InetAddress address, int port,
+						InetAddress localAddress, int localPort) throws IOException {
+					return p.openBlindTunnelSocket(address.getHostName(), port, 15_000);
+				}
+			};
+			return directClient.newBuilder()
+					.connectionPool(new ConnectionPool(4, 90, TimeUnit.SECONDS))
+					.dns(hostname -> Collections.singletonList(
+							InetAddress.getByAddress(hostname, new byte[]{10, (byte) 254, 0, 1})))
+					.socketFactory(sf)
+					.build();
+		});
 	}
 
 	public HttpFetchResult fetchUrl(String url, Map<String, String> headers,
@@ -403,36 +431,38 @@ public class PulseMultipathRouter {
 		}
 
 		int chunkSize = selectChunkSize(gateways);
-		PulsePeerNode primary = selectPeerForChunk(gateways, 0);
-		OkHttpClient primaryClient = createTunnelClientForPeer(primary);
+		if (gateways.size() >= 2) {
+			PulsePeerNode primary = selectPeerForChunk(gateways, 0);
+			OkHttpClient primaryClient = createTunnelClientForPeer(primary);
 
-		Request.Builder headReqBuilder = new Request.Builder().url(url).head();
-		for (Map.Entry<String, String> h : headers.entrySet()) {
-			headReqBuilder.header(h.getKey(), h.getValue());
-		}
+			Request.Builder headReqBuilder = new Request.Builder().url(url).head();
+			for (Map.Entry<String, String> h : headers.entrySet()) {
+				headReqBuilder.header(h.getKey(), h.getValue());
+			}
 
-		long contentLength = -1L;
-		boolean supportsRanges = false;
-		String contentType = "application/octet-stream";
+			long contentLength = -1L;
+			boolean supportsRanges = false;
+			String contentType = "application/octet-stream";
 
-		try (Response headResp = primaryClient.newCall(headReqBuilder.build()).execute()) {
-			String cl = headResp.header("Content-Length");
-			if (cl != null) {
-				try {
-					contentLength = Long.parseLong(cl.trim());
-				} catch (NumberFormatException ignored) {
+			try (Response headResp = primaryClient.newCall(headReqBuilder.build()).execute()) {
+				String cl = headResp.header("Content-Length");
+				if (cl != null) {
+					try {
+						contentLength = Long.parseLong(cl.trim());
+					} catch (NumberFormatException ignored) {
+					}
 				}
+				String acceptRanges = headResp.header("Accept-Ranges");
+				supportsRanges = acceptRanges != null && acceptRanges.toLowerCase().contains("bytes");
+				if (headResp.header("Content-Type") != null) {
+					contentType = headResp.header("Content-Type");
+				}
+			} catch (IOException ignored) {
 			}
-			String acceptRanges = headResp.header("Accept-Ranges");
-			supportsRanges = acceptRanges != null && acceptRanges.toLowerCase().contains("bytes");
-			if (headResp.header("Content-Type") != null) {
-				contentType = headResp.header("Content-Type");
-			}
-		} catch (IOException ignored) {
-		}
 
-		if (supportsRanges && contentLength > chunkSize) {
-			return fetchMultipathRanges(url, headers, contentType, contentLength, chunkSize);
+			if (supportsRanges && contentLength > chunkSize) {
+				return fetchMultipathRanges(url, headers, contentType, contentLength, chunkSize);
+			}
 		}
 
 		IOException lastErr = null;
@@ -452,18 +482,19 @@ public class PulseMultipathRouter {
 					throw new IOException("Empty response body");
 				}
 				byte[] bytes = body.bytes();
+				String ct = resp.header("Content-Type");
+				String ce = resp.header("Content-Encoding");
+				String etag = resp.header("ETag");
+				String cc = resp.header("Cache-Control");
+				int code = resp.code();
 				resp.close();
 				gw.recordTransferSample(bytes.length, System.currentTimeMillis() - start);
 				notifyListeners();
-				if (cache != null && resp.code() == 200 && bytes.length < 4 * 1024 * 1024) {
+				if (cache != null && code == 200 && bytes.length < 4 * 1024 * 1024) {
 					cache.put(url, bytes);
 				}
-				return new HttpFetchResult(resp.code(),
-						resp.header("Content-Type"),
-						resp.header("Content-Encoding"),
-						bytes.length,
-						new ByteArrayInputStream(bytes),
-						true);
+				return new HttpFetchResult(code, ct, ce, bytes.length,
+						new ByteArrayInputStream(bytes), true, etag, cc);
 			} catch (IOException e) {
 				lastErr = e;
 			}
@@ -579,6 +610,7 @@ public class PulseMultipathRouter {
 			peer.close();
 		}
 		peers.clear();
+		peerClients.clear();
 		raidExecutor.shutdownNow();
 	}
 }
