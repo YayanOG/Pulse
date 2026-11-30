@@ -191,7 +191,7 @@
 			<com.google.android.material.button.MaterialButton
 				android:id="@+id/btnBrowserFullscreen"
 				style="@style/BriarButtonFlat.Positive.Tiny"
-				android:layout_width="32dp"
+				android:layout_width="30dp"
 				android:layout_height="38dp"
 				android:layout_marginStart="1dp"
 				android:contentDescription="@string/pulse_fullscreen"
@@ -201,23 +201,9 @@
 				android:padding="0dp"
 				android:text="⛶"
 				android:textSize="15sp" />
-
-			<TextView
-				android:id="@+id/tvShieldCounter"
-				android:layout_width="wrap_content"
-				android:layout_height="wrap_content"
-				android:layout_marginStart="2dp"
-				android:background="@color/briar_primary"
-				android:paddingStart="5dp"
-				android:paddingTop="5dp"
-				android:paddingEnd="5dp"
-				android:paddingBottom="5dp"
-				android:textColor="@android:color/white"
-				android:textSize="11sp"
-				android:textStyle="bold" />
 		</LinearLayout>
 
-		<!-- 3 Shield Modes + AdGuard DNS Toggle -->
+		<!-- 3 Shield Modes + AdGuard DNS Toggle + Shield Counter -->
 		<HorizontalScrollView
 			android:id="@+id/rowBrowserModes"
 			android:layout_width="match_parent"
@@ -231,6 +217,20 @@
 				android:layout_height="wrap_content"
 				android:gravity="center_vertical"
 				android:orientation="horizontal">
+
+				<TextView
+					android:id="@+id/tvShieldCounter"
+					android:layout_width="wrap_content"
+					android:layout_height="wrap_content"
+					android:layout_marginEnd="6dp"
+					android:background="@color/briar_primary"
+					android:paddingStart="7dp"
+					android:paddingTop="5dp"
+					android:paddingEnd="7dp"
+					android:paddingBottom="5dp"
+					android:textColor="@android:color/white"
+					android:textSize="11sp"
+					android:textStyle="bold" />
 
 				<com.google.android.material.chip.ChipGroup
 					android:id="@+id/chipGroupShieldMode"

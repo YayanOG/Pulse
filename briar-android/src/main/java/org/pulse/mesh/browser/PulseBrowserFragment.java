@@ -1030,7 +1030,7 @@ public class PulseBrowserFragment extends BaseFragment
 				+ "padding:20px;margin:0;} h2{color:#00E5A3;margin-top:0;}"
 				+ ".card{background:#101E2B;border:1px solid #18364A;border-radius:12px;"
 				+ "padding:14px;margin-bottom:12px;} b{color:#00B4D8;}</style></head><body>"
-				+ "<h2>Pulse Red / Navegador Blindado v1.1.0</h2>"
+				+ "<h2>Pulse Red / Navegador Blindado v1.1.1</h2>"
 				+ "<div class='card'><b>Turbo Bluetooth Classic EDR + Multiplexado:</b> "
 				+ "Prioriza RFCOMM EDR con compresión Deflate, HTTP Keep-Alive, ventanas de flujo y caché local en disco.</div>"
 				+ "<div class='card'><b>Favoritos y Copias Offline (☆):</b> "

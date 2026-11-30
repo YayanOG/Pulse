@@ -10,7 +10,9 @@ import android.net.ConnectivityManager;
 import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.NetworkInfo;
+import android.net.NetworkRequest;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 
@@ -80,6 +82,8 @@ class AndroidNetworkManager implements NetworkManager, Service {
 	private final AtomicBoolean used = new AtomicBoolean(false);
 
 	private volatile BroadcastReceiver networkStateReceiver = null;
+	@Nullable
+	private volatile ConnectivityManager.NetworkCallback wifiNetworkCallback = null;
 
 	@Inject
 	AndroidNetworkManager(TaskScheduler scheduler, EventBus eventBus,
@@ -105,12 +109,50 @@ class AndroidNetworkManager implements NetworkManager, Service {
 		filter.addAction(WIFI_P2P_THIS_DEVICE_CHANGED_ACTION);
 		if (SDK_INT >= 23) filter.addAction(ACTION_DEVICE_IDLE_MODE_CHANGED);
 		registerReceiver(app, networkStateReceiver, filter, false);
+		if (SDK_INT >= 24) {
+			registerWifiNetworkCallback();
+		}
 	}
 
 	@Override
 	public void stopService() {
 		if (networkStateReceiver != null)
 			app.unregisterReceiver(networkStateReceiver);
+		if (SDK_INT >= 24 && wifiNetworkCallback != null) {
+			try {
+				connectivityManager.unregisterNetworkCallback(wifiNetworkCallback);
+			} catch (Exception ignored) {
+			}
+			wifiNetworkCallback = null;
+		}
+	}
+
+	@TargetApi(24)
+	private void registerWifiNetworkCallback() {
+		try {
+			NetworkRequest req = new NetworkRequest.Builder()
+					.addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+					.build();
+			wifiNetworkCallback = new ConnectivityManager.NetworkCallback() {
+				@Override
+				public void onAvailable(Network network) {
+					scheduleConnectionStatusUpdate(1, SECONDS);
+				}
+
+				@Override
+				public void onLinkPropertiesChanged(Network network, LinkProperties linkProperties) {
+					scheduleConnectionStatusUpdate(1, SECONDS);
+				}
+
+				@Override
+				public void onLost(Network network) {
+					scheduleConnectionStatusUpdate(1, SECONDS);
+				}
+			};
+			connectivityManager.registerNetworkCallback(req, wifiNetworkCallback);
+		} catch (Exception e) {
+			logException(LOG, WARNING, e);
+		}
 	}
 
 	@Override

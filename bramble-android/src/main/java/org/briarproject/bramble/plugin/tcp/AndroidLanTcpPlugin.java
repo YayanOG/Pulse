@@ -19,12 +19,14 @@ import org.briarproject.bramble.api.settings.Settings;
 import org.briarproject.nullsafety.NotNullByDefault;
 
 import java.io.IOException;
+import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
 import java.net.Socket;
 import java.net.SocketException;
 import java.net.UnknownHostException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.logging.Logger;
@@ -118,8 +120,24 @@ class AndroidLanTcpPlugin extends LanTcpPlugin {
 
 	@Override
 	protected List<InetAddress> getUsableLocalInetAddresses(boolean ipv4) {
-		InetAddress addr = getWifiAddress(ipv4);
-		return addr == null ? emptyList() : singletonList(addr);
+		List<InetAddress> addrs = new ArrayList<>();
+		InetAddress primary = getWifiAddress(ipv4);
+		if (primary != null) addrs.add(primary);
+		if (ipv4) {
+			for (NetworkInterface iface : getNetworkInterfaces()) {
+				if (AP_INTERFACE_NAME.matcher(iface.getName()).find()) {
+					for (InterfaceAddress ifAddr : iface.getInterfaceAddresses()) {
+						InetAddress addr = ifAddr.getAddress();
+						if (addr instanceof Inet4Address
+								&& (addr.isSiteLocalAddress() || addr.isLinkLocalAddress())
+								&& !addrs.contains(addr)) {
+							addrs.add(addr);
+						}
+					}
+				}
+			}
+		}
+		return addrs;
 	}
 
 	@Nullable
@@ -144,13 +162,36 @@ class AndroidLanTcpPlugin extends LanTcpPlugin {
 	 */
 	@Nullable
 	private Pair<InetAddress, Boolean> getWifiIpv4Address() {
-		if (wifiManager == null) return null;
-		// If we're connected to a wifi network, return its address
-		WifiInfo info = wifiManager.getConnectionInfo();
-		if (info != null && info.getIpAddress() != 0) {
-			return new Pair<>(intToInetAddress(info.getIpAddress()), false);
+		// 1. Modern ConnectivityManager LinkProperties works on Android 12-16+ without FINE_LOCATION
+		try {
+			for (Network net : connectivityManager.getAllNetworks()) {
+				NetworkCapabilities caps =
+						connectivityManager.getNetworkCapabilities(net);
+				if (caps == null || !caps.hasTransport(TRANSPORT_WIFI)) {
+					continue;
+				}
+				LinkProperties props =
+						connectivityManager.getLinkProperties(net);
+				if (props == null) continue;
+				for (LinkAddress linkAddress : props.getLinkAddresses()) {
+					InetAddress addr = linkAddress.getAddress();
+					if (addr instanceof Inet4Address
+							&& (addr.isSiteLocalAddress() || addr.isLinkLocalAddress())) {
+						return new Pair<>(addr, false);
+					}
+				}
+			}
+		} catch (SecurityException e) {
+			logException(LOG, WARNING, e);
 		}
-		// If we're providing an access point, return its address
+		// 2. Fallback to WifiManager for legacy devices
+		if (wifiManager != null) {
+			WifiInfo info = wifiManager.getConnectionInfo();
+			if (info != null && info.getIpAddress() != 0) {
+				return new Pair<>(intToInetAddress(info.getIpAddress()), false);
+			}
+		}
+		// 3. Fallback to hotspot / Wi-Fi Direct AP interfaces (192.168/172.16-31/10.x)
 		for (NetworkInterface iface : getNetworkInterfaces()) {
 			if (AP_INTERFACE_NAME.matcher(iface.getName()).find()) {
 				for (InterfaceAddress ifAddr : iface.getInterfaceAddresses()) {
@@ -167,16 +208,12 @@ class AndroidLanTcpPlugin extends LanTcpPlugin {
 	/**
 	 * Returns true if the given address may belong to an interface providing
 	 * a wifi access point (including wifi direct legacy mode access points).
-	 * <p>
-	 * This method may return true for wifi client interfaces as well, but
-	 * we've already checked for a wifi client connection above.
 	 */
 	private boolean isPossibleWifiApInterface(InterfaceAddress ifAddr) {
-		if (ifAddr.getNetworkPrefixLength() != 24) return false;
-		byte[] ip = ifAddr.getAddress().getAddress();
-		return ip.length == 4
-				&& ip[0] == (byte) 192
-				&& ip[1] == (byte) 168;
+		int prefix = ifAddr.getNetworkPrefixLength();
+		if (prefix < 16 || prefix > 24) return false;
+		InetAddress addr = ifAddr.getAddress();
+		return addr instanceof Inet4Address && addr.isSiteLocalAddress();
 	}
 
 	/**
@@ -244,16 +281,28 @@ class AndroidLanTcpPlugin extends LanTcpPlugin {
 
 	// On API 21 and later, a socket that is not created with the wifi
 	// network's socket factory may try to connect via another network
-	private SocketFactory getSocketFactory() {
+	private SocketFactory getSocketFactory(@Nullable InetAddress preferredAddr) {
 		// https://issuetracker.google.com/issues/175055271
 		try {
+			SocketFactory fallbackWifi = null;
 			for (Network net : connectivityManager.getAllNetworks()) {
 				NetworkCapabilities caps =
 						connectivityManager.getNetworkCapabilities(net);
 				if (caps != null && caps.hasTransport(TRANSPORT_WIFI)) {
-					return net.getSocketFactory();
+					if (preferredAddr != null) {
+						LinkProperties props = connectivityManager.getLinkProperties(net);
+						if (props != null) {
+							for (LinkAddress la : props.getLinkAddresses()) {
+								if (preferredAddr.equals(la.getAddress())) {
+									return net.getSocketFactory();
+								}
+							}
+						}
+					}
+					if (fallbackWifi == null) fallbackWifi = net.getSocketFactory();
 				}
 			}
+			if (fallbackWifi != null) return fallbackWifi;
 		} catch (SecurityException e) {
 			logException(LOG, WARNING, e);
 		}
@@ -294,7 +343,7 @@ class AndroidLanTcpPlugin extends LanTcpPlugin {
 				bind();
 			} else {
 				LOG.info("Connected to wifi");
-				socketFactory = getSocketFactory();
+				socketFactory = getSocketFactory(wifi.getFirst());
 				bind();
 			}
 		});

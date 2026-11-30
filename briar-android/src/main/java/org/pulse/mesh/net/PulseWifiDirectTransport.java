@@ -27,8 +27,10 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.security.SecureRandom;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.SynchronousQueue;
@@ -89,6 +91,9 @@ public class PulseWifiDirectTransport {
 			new ThreadPoolExecutor.CallerRunsPolicy());
 	private final String localAuthToken;
 	private final Map<String, DiscoveredP2pPeer> discoveredPeers = new ConcurrentHashMap<>();
+	private final Set<String> activeP2pTargets =
+			Collections.newSetFromMap(new ConcurrentHashMap<>());
+	private final Map<String, Long> p2pConnectCooldown = new ConcurrentHashMap<>();
 
 	@Nullable
 	private volatile WifiP2pManager p2pManager;
@@ -489,17 +494,28 @@ public class PulseWifiDirectTransport {
 					Log.i(TAG, "Wi-Fi Direct P2P group formed! isGroupOwner=" + info.isGroupOwner
 							+ " groupOwnerAddress=" + goHost);
 					if (!info.isGroupOwner && goHost != null) {
+						long now = System.currentTimeMillis();
 						for (DiscoveredP2pPeer peer : discoveredPeers.values()) {
+							String targetKey = goHost + ":" + peer.port;
+							Long nextAllowed = p2pConnectCooldown.get(targetKey);
+							if (nextAllowed != null && now < nextAllowed) continue;
+							if (!activeP2pTargets.add(targetKey)) continue;
+							p2pConnectCooldown.put(targetKey, now + 10_000L);
 							executor.execute(() -> {
-								Socket s = connectToPeerDirect(goHost, peer.port, peer.token);
-								if (s != null) {
-									listener.onWifiDirectSocketAccepted(s, peer.token);
+								try {
+									Socket s = connectToPeerDirect(goHost, peer.port, peer.token);
+									if (s != null) {
+										listener.onWifiDirectSocketAccepted(s, peer.token);
+									}
+								} finally {
+									activeP2pTargets.remove(targetKey);
 								}
 							});
 						}
 					}
 				} else {
 					groupOwnerAddress = null;
+					activeP2pTargets.clear();
 				}
 			});
 		} catch (Exception ignored) {

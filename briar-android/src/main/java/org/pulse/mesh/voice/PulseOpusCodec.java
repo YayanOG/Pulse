@@ -27,10 +27,21 @@ public class PulseOpusCodec {
 	private static final String TAG = "PulseOpus";
 	public static final int CODEC_OPUS = 1;
 	public static final int CODEC_ADPCM_FALLBACK = 2;
+	public static final int OPUS_NATIVE_OUTPUT_SAMPLE_RATE = 48_000;
 
 	public static final int FLAG_OPUS = 1;
 	public static final int FLAG_DTX_SILENCE = 1 << 1;
 	public static final int FLAG_HAS_FEC = 1 << 2;
+
+	public static final class EncodedFrame {
+		public final byte[] data;
+		public final boolean isOpus;
+
+		public EncodedFrame(byte[] data, boolean isOpus) {
+			this.data = data;
+			this.isOpus = isOpus;
+		}
+	}
 
 	public static int sampleRateForBitrate(int bitrateKbps) {
 		return bitrateKbps >= 16 ? 24_000 : 16_000;
@@ -164,6 +175,10 @@ public class PulseOpusCodec {
 	@Nullable
 	private MediaCodec nativeDecoder;
 	private boolean usingNativeOpus = false;
+	// Android's c2.android.opus.decoder decodes Opus frames at 48 kHz PCM by default (RFC 7845)
+	private volatile int decoderOutputSampleRate = OPUS_NATIVE_OUTPUT_SAMPLE_RATE;
+	private long encPtsUs = 0L;
+	private long decPtsUs = 0L;
 
 	// Lightweight IMA-ADPCM fallback state for API < 29 or JVM tests
 	private int encStepIndex = 0;
@@ -200,6 +215,17 @@ public class PulseOpusCodec {
 		return usingNativeOpus;
 	}
 
+	public int getDecoderOutputSampleRate() {
+		return decoderOutputSampleRate;
+	}
+
+	public int getPlaybackSampleRate(boolean isOpusPayload, int fallbackSampleRate) {
+		if (isOpusPayload && usingNativeOpus) {
+			return decoderOutputSampleRate;
+		}
+		return fallbackSampleRate > 0 ? fallbackSampleRate : sampleRate;
+	}
+
 	private void initNativeOpus() {
 		try {
 			MediaFormat encFmt = MediaFormat.createAudioFormat(
@@ -210,8 +236,9 @@ public class PulseOpusCodec {
 			nativeEncoder.configure(encFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
 			nativeEncoder.start();
 
+			// RFC 7845 / Android c2.android.opus.decoder outputs 48 kHz PCM regardless of OpusHead input rate
 			MediaFormat decFmt = MediaFormat.createAudioFormat(
-					MediaFormat.MIMETYPE_AUDIO_OPUS, sampleRate, 1);
+					MediaFormat.MIMETYPE_AUDIO_OPUS, OPUS_NATIVE_OUTPUT_SAMPLE_RATE, 1);
 			decFmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 4096);
 			decFmt.setByteBuffer("csd-0", ByteBuffer.wrap(buildOpusHead(sampleRate, 1)));
 			ByteBuffer csd1 = ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(0L);
@@ -223,15 +250,32 @@ public class PulseOpusCodec {
 			nativeDecoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS);
 			nativeDecoder.configure(decFmt, null, null, 0);
 			nativeDecoder.start();
+			decoderOutputSampleRate = OPUS_NATIVE_OUTPUT_SAMPLE_RATE;
 
 			usingNativeOpus = true;
 			Log.i(TAG, "Native Android Opus MediaCodec active: " + bitrateKbps
-					+ " kbps @ " + sampleRate + " Hz");
+					+ " kbps, capture=" + sampleRate + " Hz, decoderOut=" + decoderOutputSampleRate + " Hz");
 		} catch (Exception e) {
 			Log.w(TAG, "Native Opus MediaCodec unavailable, using ADPCM fallback: " + e.getMessage());
 			releaseNative();
 			usingNativeOpus = false;
 		}
+	}
+
+	@Nullable
+	public synchronized EncodedFrame encodeFrameWithMeta(short[] pcm, int sampleCount) {
+		if (usingNativeOpus && nativeEncoder != null) {
+			byte[] encoded = encodeNativeOpus(pcm, sampleCount);
+			if (encoded == null) {
+				// Encoder still priming or no packet ready yet: never fall back to ADPCM with FLAG_OPUS!
+				return null;
+			}
+			if (encoded.length > 0) {
+				return new EncodedFrame(encoded, true);
+			}
+			return null;
+		}
+		return new EncodedFrame(encodeAdpcm(pcm, sampleCount), false);
 	}
 
 	public synchronized byte[] encodeFrame(short[] pcm, int sampleCount) {
@@ -250,8 +294,12 @@ public class PulseOpusCodec {
 			if (decoded != null && decoded.length > 0) {
 				return decoded;
 			}
+			return new short[0];
 		}
-		return decodeAdpcm(encoded, frameSamples);
+		if (!isOpusPayload) {
+			return decodeAdpcm(encoded, frameSamples);
+		}
+		return new short[0];
 	}
 
 	@Nullable
@@ -266,17 +314,23 @@ public class PulseOpusCodec {
 				for (int i = 0; i < count; i++) {
 					inBuf.putShort(pcm[i]);
 				}
-				nativeEncoder.queueInputBuffer(inIdx, 0, count * 2, System.nanoTime() / 1000L, 0);
+				long pts = encPtsUs;
+				encPtsUs += 20_000L;
+				nativeEncoder.queueInputBuffer(inIdx, 0, count * 2, pts, 0);
 			}
 			MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-			int outIdx = nativeEncoder.dequeueOutputBuffer(info, 10_000);
-			if (outIdx >= 0) {
+			for (int i = 0; i < 4; i++) {
+				int outIdx = nativeEncoder.dequeueOutputBuffer(info, i == 0 ? 10_000 : 2_000);
+				if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+					continue;
+				}
+				if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER || outIdx < 0) {
+					return null;
+				}
 				ByteBuffer outBuf = nativeEncoder.getOutputBuffer(outIdx);
-				if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+				if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0 || info.size <= 0) {
 					nativeEncoder.releaseOutputBuffer(outIdx, false);
-					outIdx = nativeEncoder.dequeueOutputBuffer(info, 5_000);
-					if (outIdx < 0) return null;
-					outBuf = nativeEncoder.getOutputBuffer(outIdx);
+					continue;
 				}
 				byte[] out = new byte[info.size];
 				outBuf.position(info.offset);
@@ -285,7 +339,8 @@ public class PulseOpusCodec {
 				nativeEncoder.releaseOutputBuffer(outIdx, false);
 				return out;
 			}
-		} catch (Exception ignored) {
+		} catch (Exception e) {
+			Log.w(TAG, "encodeNativeOpus error: " + e.getMessage());
 		}
 		return null;
 	}
@@ -298,23 +353,44 @@ public class PulseOpusCodec {
 				ByteBuffer inBuf = nativeDecoder.getInputBuffer(inIdx);
 				inBuf.clear();
 				inBuf.put(encoded);
-				nativeDecoder.queueInputBuffer(inIdx, 0, encoded.length, System.nanoTime() / 1000L, 0);
+				long pts = decPtsUs;
+				decPtsUs += 20_000L;
+				nativeDecoder.queueInputBuffer(inIdx, 0, encoded.length, pts, 0);
 			}
 			MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-			int outIdx = nativeDecoder.dequeueOutputBuffer(info, 10_000);
-			if (outIdx >= 0) {
+			for (int i = 0; i < 4; i++) {
+				int outIdx = nativeDecoder.dequeueOutputBuffer(info, i == 0 ? 10_000 : 2_000);
+				if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+					MediaFormat outFmt = nativeDecoder.getOutputFormat();
+					if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+						int sr = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+						if (sr > 0) {
+							decoderOutputSampleRate = sr;
+							Log.i(TAG, "Opus decoder output format changed: sampleRate=" + sr + " Hz");
+						}
+					}
+					continue;
+				}
+				if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER || outIdx < 0) {
+					return null;
+				}
 				ByteBuffer outBuf = nativeDecoder.getOutputBuffer(outIdx);
+				if (info.size <= 0) {
+					nativeDecoder.releaseOutputBuffer(outIdx, false);
+					continue;
+				}
 				outBuf.position(info.offset);
 				outBuf.limit(info.offset + info.size);
 				outBuf.order(ByteOrder.LITTLE_ENDIAN);
 				short[] samples = new short[info.size / 2];
-				for (int i = 0; i < samples.length; i++) {
-					samples[i] = outBuf.getShort();
+				for (int s = 0; s < samples.length; s++) {
+					samples[s] = outBuf.getShort();
 				}
 				nativeDecoder.releaseOutputBuffer(outIdx, false);
 				return samples;
 			}
-		} catch (Exception ignored) {
+		} catch (Exception e) {
+			Log.w(TAG, "decodeNativeOpus error: " + e.getMessage());
 		}
 		return null;
 	}

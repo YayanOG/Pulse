@@ -21,4 +21,18 @@ public interface BluetoothPlugin extends DuplexPlugin {
 	void stopDiscoverAndConnect();
 
 	void onBluetoothPermissionGranted();
+
+	void registerKnownPeerAddress(String address);
+
+	interface MeshBridgeConnector {
+		@Nullable
+		DuplexTransportConnection openBridgeConnection(String uuid);
+	}
+
+	void setMeshBridgeConnector(@Nullable MeshBridgeConnector connector);
+
+	@Nullable
+	String getContactConnectionsUuid();
+
+	boolean acceptBridgeConnection(String uuid, DuplexTransportConnection conn);
 }

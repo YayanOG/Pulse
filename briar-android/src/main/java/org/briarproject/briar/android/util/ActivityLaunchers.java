@@ -111,6 +111,33 @@ public class ActivityLaunchers {
 		}
 	}
 
+	public static class GetMultipleMediaAdvanced extends GetMultipleContents {
+		@NonNull
+		@Override
+		public Intent createIntent(Context context, String input) {
+			Intent i = super.createIntent(context, input);
+			putShowAdvancedExtra(i);
+			i.setType("*/*");
+			i.addFlags(FLAG_GRANT_READ_URI_PERMISSION);
+			i.putExtra(EXTRA_MIME_TYPES, new String[]{"image/*", "video/*"});
+			return i;
+		}
+	}
+
+	public static class OpenMultipleMediaDocumentsAdvanced
+			extends OpenMultipleDocuments {
+		@NonNull
+		@Override
+		public Intent createIntent(Context context, String[] input) {
+			Intent i = super.createIntent(context, input);
+			putShowAdvancedExtra(i);
+			i.setType("*/*");
+			i.addFlags(FLAG_GRANT_READ_URI_PERMISSION);
+			i.putExtra(EXTRA_MIME_TYPES, new String[]{"image/*", "video/*"});
+			return i;
+		}
+	}
+
 	public static class RequestBluetoothDiscoverable
 			extends ActivityResultContract<Integer, Boolean> {
 		@NonNull

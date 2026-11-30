@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -60,13 +61,13 @@ public class PulseLocalHttpProxy implements Closeable {
 	private final PulsePreferences pulsePreferences;
 	private final PrivateNetworkFirewall localGuard = new PrivateNetworkFirewall();
 	private final ExecutorService executor = new ThreadPoolExecutor(
-			4, 48, 30L, TimeUnit.SECONDS, new SynchronousQueue<>(),
+			8, 128, 30L, TimeUnit.SECONDS, new SynchronousQueue<>(),
 			r -> {
 				Thread t = new Thread(r, "PulseProxyWorker");
 				t.setDaemon(true);
 				return t;
 			},
-			new ThreadPoolExecutor.CallerRunsPolicy());
+			new ThreadPoolExecutor.AbortPolicy());
 	private final AtomicBoolean running = new AtomicBoolean(false);
 	private final Object btConcurrencyLock = new Object();
 	private volatile int btActiveStreams = 0;
@@ -112,7 +113,11 @@ public class PulseLocalHttpProxy implements Closeable {
 				ServerSocket ss = serverSocket;
 				if (ss == null || ss.isClosed()) break;
 				Socket client = ss.accept();
-				executor.execute(() -> handleClient(client));
+				try {
+					executor.execute(() -> handleClient(client));
+				} catch (RejectedExecutionException ree) {
+					closeQuietly(client);
+				}
 			} catch (IOException e) {
 				if (!running.get()) break;
 			}
@@ -192,11 +197,18 @@ public class PulseLocalHttpProxy implements Closeable {
 		Socket upstream = null;
 		try {
 			boolean viaBtOnly = shouldThrottleForBluetooth();
-			if (viaBtOnly) {
-				acquireBtStreamSlot();
-				acquiredBtSlot = true;
+			try {
+				if (viaBtOnly) {
+					acquireBtStreamSlot();
+					acquiredBtSlot = true;
+				}
+				upstream = openUpstreamSocket(host, port);
+			} finally {
+				if (acquiredBtSlot) {
+					releaseBtStreamSlot();
+					acquiredBtSlot = false;
+				}
 			}
-			upstream = openUpstreamSocket(host, port);
 			upstream.setTcpNoDelay(true);
 			clientOut.write("HTTP/1.1 200 Connection Established\r\n\r\n"
 					.getBytes(StandardCharsets.ISO_8859_1));
@@ -206,7 +218,7 @@ public class PulseLocalHttpProxy implements Closeable {
 			InputStream upIn = upRef.getInputStream();
 			OutputStream upOut = upRef.getOutputStream();
 
-			executor.execute(() -> {
+			Runnable uplinkPump = () -> {
 				try {
 					pipeStream(clientIn, upOut);
 					try {
@@ -215,7 +227,14 @@ public class PulseLocalHttpProxy implements Closeable {
 					}
 				} catch (Exception ignored) {
 				}
-			});
+			};
+			try {
+				executor.execute(uplinkPump);
+			} catch (RejectedExecutionException ree) {
+				Thread fallback = new Thread(uplinkPump, "PulseProxyPump");
+				fallback.setDaemon(true);
+				fallback.start();
+			}
 			pipeStream(upIn, clientOut);
 		} catch (AdGuardDnsResolver.AdGuardBlockedException dnsBlocked) {
 			writeSimpleResponse(clientOut, "403 Forbidden", "Blocked by AdGuard DNS", true);

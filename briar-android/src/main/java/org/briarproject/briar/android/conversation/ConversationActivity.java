@@ -63,8 +63,8 @@ import org.briarproject.briar.android.fragment.BaseFragment.BaseFragmentListener
 import org.briarproject.briar.android.introduction.IntroductionActivity;
 import org.briarproject.briar.android.privategroup.conversation.GroupActivity;
 import org.briarproject.briar.android.removabledrive.RemovableDriveActivity;
-import org.briarproject.briar.android.util.ActivityLaunchers.GetMultipleImagesAdvanced;
-import org.briarproject.briar.android.util.ActivityLaunchers.OpenMultipleImageDocumentsAdvanced;
+import org.briarproject.briar.android.util.ActivityLaunchers.GetMultipleMediaAdvanced;
+import org.briarproject.briar.android.util.ActivityLaunchers.OpenMultipleMediaDocumentsAdvanced;
 import org.briarproject.briar.android.util.BriarSnackbarBuilder;
 import org.briarproject.briar.android.view.BriarRecyclerView;
 import org.briarproject.briar.android.view.ImagePreview;
@@ -230,14 +230,11 @@ public class ConversationActivity extends BriarActivity
 	};
 
 	private final ActivityResultLauncher<String[]> docLauncher =
-			registerForActivityResult(new OpenMultipleImageDocumentsAdvanced(),
-					this::onImagesChosen);
+			registerForActivityResult(new OpenMultipleMediaDocumentsAdvanced(),
+					this::onMediaChosen);
 	private final ActivityResultLauncher<String> contentLauncher =
-			registerForActivityResult(new GetMultipleImagesAdvanced(),
-					this::onImagesChosen);
-	private final ActivityResultLauncher<String[]> videoPickerLauncher =
-			registerForActivityResult(new ActivityResultContracts.OpenDocument(),
-					this::onVideoChosen);
+			registerForActivityResult(new GetMultipleMediaAdvanced(),
+					this::onMediaChosen);
 	private final ActivityResultLauncher<String> micPermissionLauncher =
 			registerForActivityResult(new ActivityResultContracts.RequestPermission(),
 					granted -> {
@@ -477,9 +474,6 @@ public class ConversationActivity extends BriarActivity
 			return true;
 		} else if (itemId == R.id.action_walkie_talkie) {
 			toggleWalkieTalkiePanel();
-			return true;
-		} else if (itemId == R.id.action_send_video) {
-			launchVideoPicker();
 			return true;
 		} else if (itemId == R.id.action_introduction) {
 			Intent intent = new Intent(this, IntroductionActivity.class);
@@ -973,13 +967,12 @@ public class ConversationActivity extends BriarActivity
 		btnWalkieSpeaker.setText(spk ? R.string.pulse_voice_speaker_on : R.string.pulse_voice_speaker_off);
 	}
 
-	private void launchVideoPicker() {
-		if (!pulseCapabilityManager.isPulseContact(contactId)
-				&& !pulseMediaManager.isMediaSupportedForContact(contactId)) {
-			Toast.makeText(this, R.string.pulse_video_classic_briar_notice,
-					Toast.LENGTH_LONG).show();
-		}
-		videoPickerLauncher.launch(new String[]{"video/*"});
+	private boolean isVideoUri(Uri uri) {
+		String mime = getContentResolver().getType(uri);
+		if (mime != null) return mime.startsWith("video/");
+		String s = uri.toString().toLowerCase(java.util.Locale.US);
+		return s.endsWith(".mp4") || s.endsWith(".mkv") || s.endsWith(".webm")
+				|| s.endsWith(".3gp") || s.endsWith(".mov");
 	}
 
 	private void onVideoChosen(@Nullable Uri uri) {
@@ -1077,12 +1070,31 @@ public class ConversationActivity extends BriarActivity
 
 	@Override
 	public void onAttachImageClicked() {
-		launchActivityToOpenFile(this, docLauncher, contentLauncher, "image/*");
+		launchActivityToOpenFile(this, docLauncher, contentLauncher, "*/*");
 	}
 
-	private void onImagesChosen(@Nullable List<Uri> uris) {
-		// TODO: remove cast when removing feature flag
-		((TextAttachmentController) sendController).onImageReceived(uris);
+	private void onMediaChosen(@Nullable List<Uri> uris) {
+		if (uris == null || uris.isEmpty()) return;
+		List<Uri> imageUris = new ArrayList<>();
+		Uri firstVideo = null;
+		for (Uri uri : uris) {
+			if (isVideoUri(uri)) {
+				if (firstVideo == null) firstVideo = uri;
+			} else {
+				imageUris.add(uri);
+			}
+		}
+		if (!imageUris.isEmpty()) {
+			((TextAttachmentController) sendController).onImageReceived(imageUris);
+		}
+		if (firstVideo != null) {
+			if (!pulseCapabilityManager.isPulseContact(contactId)
+					&& !pulseMediaManager.isMediaSupportedForContact(contactId)) {
+				Toast.makeText(this, R.string.pulse_video_classic_briar_notice,
+						Toast.LENGTH_LONG).show();
+			}
+			onVideoChosen(firstVideo);
+		}
 	}
 
 	@Override

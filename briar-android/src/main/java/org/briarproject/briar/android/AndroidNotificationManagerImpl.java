@@ -281,8 +281,7 @@ class AndroidNotificationManagerImpl implements AndroidNotificationManager,
 				R.string.ongoing_notification_title;
 		int text = locked ? R.string.lock_tap_to_unlock :
 				R.string.ongoing_notification_text;
-		int icon = locked ? R.drawable.notification_lock :
-				R.drawable.notification_ongoing;
+		int icon = R.drawable.ic_notification_pulse;
 		// Ongoing foreground notification that shows BriarService is running
 		NotificationCompat.Builder b =
 				new NotificationCompat.Builder(appContext, ONGOING_CHANNEL_ID);
@@ -330,7 +329,7 @@ class AndroidNotificationManagerImpl implements AndroidNotificationManager,
 		} else if (settings.getBoolean(PREF_NOTIFY_PRIVATE, true)) {
 			BriarNotificationBuilder b = new BriarNotificationBuilder(
 					appContext, CONTACT_CHANNEL_ID);
-			b.setSmallIcon(R.drawable.notification_private_message);
+			b.setSmallIcon(R.drawable.ic_notification_pulse);
 			b.setColorRes(R.color.briar_primary);
 			b.setContentTitle(appContext.getText(R.string.app_name));
 			b.setContentText(appContext.getResources().getQuantityString(
@@ -434,7 +433,7 @@ class AndroidNotificationManagerImpl implements AndroidNotificationManager,
 		} else if (settings.getBoolean(PREF_NOTIFY_GROUP, true)) {
 			BriarNotificationBuilder b =
 					new BriarNotificationBuilder(appContext, GROUP_CHANNEL_ID);
-			b.setSmallIcon(R.drawable.notification_private_group);
+			b.setSmallIcon(R.drawable.ic_notification_pulse);
 			b.setColorRes(R.color.briar_primary);
 			b.setContentTitle(appContext.getText(R.string.app_name));
 			b.setContentText(appContext.getResources().getQuantityString(
@@ -504,7 +503,7 @@ class AndroidNotificationManagerImpl implements AndroidNotificationManager,
 		} else if (settings.getBoolean(PREF_NOTIFY_FORUM, true)) {
 			BriarNotificationBuilder b =
 					new BriarNotificationBuilder(appContext, FORUM_CHANNEL_ID);
-			b.setSmallIcon(R.drawable.notification_forum);
+			b.setSmallIcon(R.drawable.ic_notification_pulse);
 			b.setColorRes(R.color.briar_primary);
 			b.setContentTitle(appContext.getText(R.string.app_name));
 			b.setContentText(appContext.getResources().getQuantityString(
@@ -572,7 +571,7 @@ class AndroidNotificationManagerImpl implements AndroidNotificationManager,
 		} else if (settings.getBoolean(PREF_NOTIFY_BLOG, true)) {
 			BriarNotificationBuilder b =
 					new BriarNotificationBuilder(appContext, BLOG_CHANNEL_ID);
-			b.setSmallIcon(R.drawable.notification_blog);
+			b.setSmallIcon(R.drawable.ic_notification_pulse);
 			b.setColorRes(R.color.briar_primary);
 			b.setContentTitle(appContext.getText(R.string.app_name));
 			b.setContentText(appContext.getResources().getQuantityString(
@@ -612,7 +611,7 @@ class AndroidNotificationManagerImpl implements AndroidNotificationManager,
 	private void updateContactAddedNotification() {
 		BriarNotificationBuilder b =
 				new BriarNotificationBuilder(appContext, CONTACT_CHANNEL_ID);
-		b.setSmallIcon(R.drawable.notification_contact_added);
+		b.setSmallIcon(R.drawable.ic_notification_pulse);
 		b.setColorRes(R.color.briar_primary);
 		b.setContentTitle(appContext.getText(R.string.app_name));
 		b.setContentText(appContext.getResources().getQuantityString(
@@ -654,7 +653,7 @@ class AndroidNotificationManagerImpl implements AndroidNotificationManager,
 
 		NotificationCompat.Builder b =
 				new NotificationCompat.Builder(appContext, REMINDER_CHANNEL_ID);
-		b.setSmallIcon(R.drawable.notification_signout);
+		b.setSmallIcon(R.drawable.ic_notification_pulse);
 		b.setColor(getColor(appContext, R.color.briar_primary));
 		b.setContentTitle(
 				appContext.getText(R.string.reminder_notification_title));
@@ -756,7 +755,7 @@ class AndroidNotificationManagerImpl implements AndroidNotificationManager,
 		}
 		BriarNotificationBuilder b =
 				new BriarNotificationBuilder(appContext, HOTSPOT_CHANNEL_ID);
-		b.setSmallIcon(R.drawable.notification_hotspot);
+		b.setSmallIcon(R.drawable.ic_notification_pulse);
 		b.setColorRes(R.color.briar_brand_green);
 		b.setContentTitle(
 				appContext.getText(R.string.hotspot_notification_title));
@@ -793,7 +792,7 @@ class AndroidNotificationManagerImpl implements AndroidNotificationManager,
 
 		NotificationCompat.Builder b = new NotificationCompat.Builder(
 				appContext, MAILBOX_PROBLEM_CHANNEL_ID);
-		b.setSmallIcon(R.drawable.notification_mailbox);
+		b.setSmallIcon(R.drawable.ic_notification_pulse);
 		b.setColor(getColor(appContext, R.color.briar_red_500));
 		b.setContentTitle(
 				appContext.getText(R.string.mailbox_error_notification_title));

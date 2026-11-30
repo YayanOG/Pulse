@@ -89,6 +89,9 @@ abstract class AbstractBluetoothPlugin<S, SS> implements BluetoothPlugin,
 
 	private volatile String contactConnectionsUuid = null;
 
+	@Nullable
+	private volatile MeshBridgeConnector meshBridgeConnector = null;
+
 	/**
 	 * Override and return true, if the plugin is now allowed to access the
 	 * Bluetooth hardware.
@@ -125,6 +128,45 @@ abstract class AbstractBluetoothPlugin<S, SS> implements BluetoothPlugin,
 
 	@Nullable
 	abstract DuplexTransportConnection discoverAndConnect(String uuid);
+
+	@Nullable
+	protected DuplexTransportConnection connectToUnknownAddress(String uuid) {
+		return null;
+	}
+
+	@Override
+	public void registerKnownPeerAddress(String address) {
+		// Overridden on Android to remember peer MACs discovered by Pulse mesh
+	}
+
+	@Override
+	public void setMeshBridgeConnector(@Nullable MeshBridgeConnector connector) {
+		this.meshBridgeConnector = connector;
+	}
+
+	@Nullable
+	protected MeshBridgeConnector getMeshBridgeConnector() {
+		return meshBridgeConnector;
+	}
+
+	@Override
+	@Nullable
+	public String getContactConnectionsUuid() {
+		return contactConnectionsUuid;
+	}
+
+	@Override
+	public boolean acceptBridgeConnection(String uuid,
+			DuplexTransportConnection conn) {
+		if (getState() != ACTIVE) return false;
+		if (!uuid.equals(contactConnectionsUuid)) return false;
+		if (!connectionLimiter.canOpenContactConnection()) return false;
+		connectionLimiter.connectionOpened(conn);
+		backoff.reset();
+		setEverConnected();
+		callback.handleConnection(conn);
+		return true;
+	}
 
 	AbstractBluetoothPlugin(BluetoothConnectionLimiter connectionLimiter,
 			BluetoothConnectionFactory<S> connectionFactory,
@@ -379,8 +421,6 @@ abstract class AbstractBluetoothPlugin<S, SS> implements BluetoothPlugin,
 	}
 
 	private void connect(TransportProperties p, ConnectionHandler h) {
-		String address = p.get(PROP_ADDRESS);
-		if (isNullOrEmpty(address)) return;
 		String uuid = p.get(PROP_UUID);
 		if (isNullOrEmpty(uuid)) return;
 		wakefulIoExecutor.execute(() -> {
@@ -427,11 +467,16 @@ abstract class AbstractBluetoothPlugin<S, SS> implements BluetoothPlugin,
 	public DuplexTransportConnection createConnection(TransportProperties p) {
 		if (getState() != ACTIVE) return null;
 		if (!connectionLimiter.canOpenContactConnection()) return null;
-		String address = p.get(PROP_ADDRESS);
-		if (isNullOrEmpty(address)) return null;
 		String uuid = p.get(PROP_UUID);
 		if (isNullOrEmpty(uuid)) return null;
-		DuplexTransportConnection conn = connect(address, uuid);
+		String address = p.get(PROP_ADDRESS);
+		DuplexTransportConnection conn = null;
+		if (!isNullOrEmpty(address)) {
+			conn = connect(address, uuid);
+		}
+		if (conn == null) {
+			conn = connectToUnknownAddress(uuid);
+		}
 		if (conn != null) connectionLimiter.connectionOpened(conn);
 		return conn;
 	}

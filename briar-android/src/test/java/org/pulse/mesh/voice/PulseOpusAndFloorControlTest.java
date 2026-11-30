@@ -55,6 +55,49 @@ public class PulseOpusAndFloorControlTest {
 	}
 
 	@Test
+	public void testOpusPlaybackSampleRateAndPitchPreservation() {
+		assertEquals(48_000, PulseOpusCodec.OPUS_NATIVE_OUTPUT_SAMPLE_RATE);
+
+		PulseOpusCodec codec = new PulseOpusCodec(16, false);
+		assertEquals(24_000, codec.getSampleRate());
+		assertEquals(480, codec.getFrameSamples());
+		assertEquals(24_000, codec.getPlaybackSampleRate(false, 24_000));
+		assertEquals(16_000, codec.getPlaybackSampleRate(false, 16_000));
+		assertEquals(48_000, codec.getDecoderOutputSampleRate());
+
+		// Synthesize 440 Hz tone over 10 consecutive 20 ms frames and verify pitch & duration
+		double freqHz = 440.0;
+		int sr = codec.getSampleRate();
+		int n = codec.getFrameSamples();
+		int totalDecoded = 0;
+		int zeroCrossings = 0;
+		short prev = 0;
+		for (int f = 0; f < 10; f++) {
+			short[] in = new short[n];
+			for (int i = 0; i < n; i++) {
+				int idx = f * n + i;
+				in[i] = (short) (Math.sin(2.0 * Math.PI * freqHz * idx / sr) * 12_000);
+			}
+			PulseOpusCodec.EncodedFrame ef = codec.encodeFrameWithMeta(in, n);
+			assertTrue(ef != null && ef.data.length > 0);
+			short[] out = codec.decodeFrame(ef.data, ef.isOpus);
+			assertEquals(n, out.length);
+			for (short s : out) {
+				if ((prev <= 0 && s > 0) || (prev >= 0 && s < 0)) {
+					zeroCrossings++;
+				}
+				prev = s;
+			}
+			totalDecoded += out.length;
+		}
+		double durationSec = totalDecoded / (double) sr;
+		double measuredFreq = (zeroCrossings / 2.0) / durationSec;
+		assertTrue("Measured frequency " + measuredFreq + " Hz drifted too far from 440 Hz",
+				Math.abs(measuredFreq - freqHz) < freqHz * 0.05);
+		codec.release();
+	}
+
+	@Test
 	public void testManagedGroupFloorControlAndAdminModeration() {
 		long t = 10_000L;
 		PulseGroupFloorController ctrl = new PulseGroupFloorController(

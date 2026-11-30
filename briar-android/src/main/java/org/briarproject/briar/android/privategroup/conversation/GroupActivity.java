@@ -30,6 +30,8 @@ import org.briarproject.briar.android.privategroup.memberlist.GroupMemberListAct
 import org.briarproject.briar.android.privategroup.reveal.RevealContactsActivity;
 import org.briarproject.briar.android.threaded.ThreadListActivity;
 import org.briarproject.briar.android.threaded.ThreadListViewModel;
+import org.briarproject.briar.android.util.ActivityLaunchers.GetMultipleMediaAdvanced;
+import org.briarproject.briar.android.util.ActivityLaunchers.OpenMultipleMediaDocumentsAdvanced;
 import org.briarproject.briar.android.widget.LinkDialogFragment;
 import org.briarproject.briar.api.privategroup.GroupMember;
 import org.briarproject.briar.api.privategroup.PrivateGroup;
@@ -67,6 +69,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import static android.view.View.GONE;
 import static android.view.View.VISIBLE;
 import static org.briarproject.briar.android.activity.RequestCodes.REQUEST_GROUP_INVITE;
+import static org.briarproject.briar.android.util.UiUtils.launchActivityToOpenFile;
 import static org.briarproject.briar.android.util.UiUtils.observeOnce;
 import static org.briarproject.briar.api.privategroup.PrivateGroupConstants.MAX_GROUP_POST_TEXT_LENGTH;
 import static org.briarproject.nullsafety.NullSafety.requireNonNull;
@@ -114,9 +117,12 @@ public class GroupActivity extends
 	private final PulseVoiceSessionManager.VoiceUiListener voiceUiListener =
 			() -> runOnUiThreadUnlessDestroyed(this::refreshGroupVoiceUi);
 
-	private final ActivityResultLauncher<String[]> videoPickerLauncher =
-			registerForActivityResult(new ActivityResultContracts.OpenDocument(),
-					this::onVideoChosen);
+	private final ActivityResultLauncher<String[]> mediaDocLauncher =
+			registerForActivityResult(new OpenMultipleMediaDocumentsAdvanced(),
+					this::onMediaChosen);
+	private final ActivityResultLauncher<String> mediaContentLauncher =
+			registerForActivityResult(new GetMultipleMediaAdvanced(),
+					this::onMediaChosen);
 	private final ActivityResultLauncher<String> micPermissionLauncher =
 			registerForActivityResult(new ActivityResultContracts.RequestPermission(),
 					granted -> {
@@ -189,6 +195,8 @@ public class GroupActivity extends
 		});
 
 		initPulseGroupMediaAndVoice();
+		sendController.enableGalleryButton(v ->
+				launchActivityToOpenFile(this, mediaDocLauncher, mediaContentLauncher, "*/*"));
 	}
 
 	@Override
@@ -246,9 +254,6 @@ public class GroupActivity extends
 		int itemId = item.getItemId();
 		if (itemId == R.id.action_group_voice) {
 			toggleGroupVoicePanel();
-			return true;
-		} else if (itemId == R.id.action_send_video) {
-			videoPickerLauncher.launch(new String[]{"video/*"});
 			return true;
 		} else if (itemId == R.id.action_group_member_list) {
 			Intent i = new Intent(this, GroupMemberListActivity.class);
@@ -489,6 +494,33 @@ public class GroupActivity extends
 						groupId, p.authorId, !p.adminMuted));
 			}
 			chipGroupVoiceParticipants.addView(chip);
+		}
+	}
+
+	private boolean isVideoUri(Uri uri) {
+		String mime = getContentResolver().getType(uri);
+		if (mime != null) return mime.startsWith("video/");
+		String s = uri.toString().toLowerCase(java.util.Locale.US);
+		return s.endsWith(".mp4") || s.endsWith(".mkv") || s.endsWith(".webm")
+				|| s.endsWith(".3gp") || s.endsWith(".mov");
+	}
+
+	private void onMediaChosen(@Nullable List<Uri> uris) {
+		if (uris == null || uris.isEmpty()) return;
+		Uri firstVideo = null;
+		boolean hasImage = false;
+		for (Uri uri : uris) {
+			if (isVideoUri(uri)) {
+				if (firstVideo == null) firstVideo = uri;
+			} else {
+				hasImage = true;
+			}
+		}
+		if (firstVideo != null) {
+			onVideoChosen(firstVideo);
+		} else if (hasImage) {
+			Toast.makeText(this, R.string.pulse_group_image_not_supported,
+					Toast.LENGTH_LONG).show();
 		}
 	}
 

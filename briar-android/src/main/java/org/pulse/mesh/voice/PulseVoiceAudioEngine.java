@@ -58,7 +58,7 @@ public class PulseVoiceAudioEngine {
 		if (recreate) {
 			if (codec != null) codec.release();
 			codec = new PulseOpusCodec(bitrateKbps, true);
-			resetAudioTrack(codec.getSampleRate());
+			resetAudioTrack(codec.getPlaybackSampleRate(codec.isUsingNativeOpus(), codec.getSampleRate()));
 		}
 	}
 
@@ -192,14 +192,19 @@ public class PulseVoiceAudioEngine {
 						continue;
 					}
 
-					byte[] encoded = activeCodec.encodeFrame(pcm, read);
-					int flags = activeCodec.isUsingNativeOpus() ? PulseOpusCodec.FLAG_OPUS : 0;
+					PulseOpusCodec.EncodedFrame encodedFrame = activeCodec.encodeFrameWithMeta(pcm, read);
+					if (encodedFrame == null || encodedFrame.data.length == 0) {
+						continue;
+					}
+					byte[] encoded = encodedFrame.data;
+					int flags = encodedFrame.isOpus ? PulseOpusCodec.FLAG_OPUS : 0;
 					byte[] fec = (dtxFecEnabled && prevPayload.length <= 200) ? prevPayload : new byte[0];
 					PulseOpusCodec.VoicePacket pkt = new PulseOpusCodec.VoicePacket(
 							flags, seq, ts, encoded, fec);
 					prevPayload = encoded;
 					consumer.onEncodedPacket(pkt.encode(),
-							activeCodec.getCodecId(), activeCodec.getBitrateKbps(), sr);
+							encodedFrame.isOpus ? PulseOpusCodec.CODEC_OPUS : PulseOpusCodec.CODEC_ADPCM_FALLBACK,
+							activeCodec.getBitrateKbps(), sr);
 				}
 			} catch (Exception e) {
 				Log.w(TAG, "Audio capture error: " + e.getMessage());
@@ -237,13 +242,19 @@ public class PulseVoiceAudioEngine {
 			if (codec == null) {
 				configure(activeBitrateKbps, dtxFecEnabled, speakerphone.get());
 			}
-			if (sampleRateHint > 0 && audioTrack != null
-					&& audioTrack.getSampleRate() != sampleRateHint) {
-				resetAudioTrack(sampleRateHint);
-			}
 			short[] pcm = codec.decodeFrame(pkt.payload, pkt.isOpus());
+			if (pcm.length == 0) {
+				return;
+			}
+			int fallbackRate = sampleRateHint > 0 ? sampleRateHint : codec.getSampleRate();
+			int targetPlaybackRate = codec.getPlaybackSampleRate(pkt.isOpus(), fallbackRate);
+			if (audioTrack == null || audioTrack.getSampleRate() != targetPlaybackRate) {
+				Log.i(TAG, "Configuring AudioTrack playback rate -> " + targetPlaybackRate
+						+ " Hz (isOpus=" + pkt.isOpus() + ", hint=" + sampleRateHint + ")");
+				resetAudioTrack(targetPlaybackRate);
+			}
 			AudioTrack track = audioTrack;
-			if (track != null && pcm.length > 0) {
+			if (track != null) {
 				if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
 					track.play();
 				}

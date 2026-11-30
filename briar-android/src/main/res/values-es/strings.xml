@@ -978,6 +978,7 @@
 	<string name="pulse_video_compressing">Comprimiendo video… %d%%</string>
 	<string name="pulse_video_sent">Video comprimido listo y enviándose</string>
 	<string name="pulse_video_error">Error de video: %s</string>
+	<string name="pulse_group_image_not_supported">Los grupos privados permiten enviar videos desde la galería; usa un chat 1 a 1 para fotos.</string>
 
 	<string name="pulse_walkie_title">Walkie-Talkie</string>
 	<string name="pulse_walkie_ready">Walkie-Talkie Opus listo</string>

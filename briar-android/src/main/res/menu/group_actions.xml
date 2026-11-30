@@ -10,12 +10,6 @@
 		app:showAsAction="always" />
 
 	<item
-		android:id="@+id/action_send_video"
-		android:icon="@drawable/ic_pulse_videocam"
-		android:title="@string/pulse_send_video"
-		app:showAsAction="ifRoom" />
-
-	<item
 		android:id="@+id/action_group_invite"
 		android:icon="@drawable/ic_add_white"
 		android:title="@string/groups_invite_members"

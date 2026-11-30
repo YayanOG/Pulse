@@ -194,18 +194,24 @@ public class PulseVoiceSessionManager implements EventListener, PulseMeshCoordin
 		audioEngine.startTransmitting((framedPacket, codecId, bitrateKbps, sampleRate) -> {
 			// 1. Live low-latency Opus frames over connected Pulse mesh peers
 			byte[] wire = encodeMeshVoicePacket(gid.getBytes(), sampleRate, framedPacket);
+			int liveDelivered = 0;
 			for (PulsePeerNode peer : router.getConnectedPeers()) {
-				peer.sendFrameSafe(PulseTunnelProtocol.FRAME_VOICE_OPUS, 0, wire);
-			}
-			// 2. Accumulate into <= 20 KB burst for Bramble BT/LAN/Tor sync fallback
-			synchronized (burstBuffer) {
-				if (burstBuffer.size() + 2 + framedPacket.length > 20_480) {
-					flushBurstLocked(gid, codecId, bitrateKbps, sampleRate);
+				if (peer.isConnected()) {
+					peer.sendFrameSafe(PulseTunnelProtocol.FRAME_VOICE_OPUS, 0, wire);
+					liveDelivered++;
 				}
-				burstBuffer.write((framedPacket.length >>> 8) & 0xFF);
-				burstBuffer.write(framedPacket.length & 0xFF);
-				burstBuffer.write(framedPacket, 0, framedPacket.length);
-				burstFrames++;
+			}
+			// 2. Only accumulate Bramble sync burst when NO live mesh socket is open (prevents echo/double playback)
+			if (liveDelivered == 0) {
+				synchronized (burstBuffer) {
+					if (burstBuffer.size() + 2 + framedPacket.length > 20_480) {
+						flushBurstLocked(gid, codecId, bitrateKbps, sampleRate);
+					}
+					burstBuffer.write((framedPacket.length >>> 8) & 0xFF);
+					burstBuffer.write(framedPacket.length & 0xFF);
+					burstBuffer.write(framedPacket, 0, framedPacket.length);
+					burstFrames++;
+				}
 			}
 		});
 		notifyUi();

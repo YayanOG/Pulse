@@ -29,9 +29,13 @@ import java.io.IOException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -83,6 +87,10 @@ class AndroidBluetoothPlugin extends
 	// Non-null if the plugin started successfully
 	private volatile BluetoothAdapter adapter = null;
 	private volatile boolean stopDiscoverAndConnect;
+	private final Set<String> knownPeerAddresses =
+			Collections.synchronizedSet(new HashSet<>());
+	private final ConcurrentHashMap<String, Long> unknownAddrCooldowns =
+			new ConcurrentHashMap<>();
 
 	AndroidBluetoothPlugin(BluetoothConnectionLimiter connectionLimiter,
 			BluetoothConnectionFactory<BluetoothSocket> connectionFactory,
@@ -201,6 +209,73 @@ class AndroidBluetoothPlugin extends
 			IoUtils.tryToClose(s, LOG, WARNING);
 			throw new IOException(e);
 		}
+	}
+
+	@Override
+	public void registerKnownPeerAddress(String address) {
+		if (isValidAddress(address)) {
+			knownPeerAddresses.add(address);
+		}
+	}
+
+	@Override
+	@Nullable
+	protected DuplexTransportConnection connectToUnknownAddress(String uuid) {
+		if (adapter == null || !isAdapterEnabled() || !isBluetoothAccessible()
+				|| isDiscovering()) {
+			return null;
+		}
+		try {
+			UUID.fromString(uuid);
+		} catch (IllegalArgumentException e) {
+			return null;
+		}
+		MeshBridgeConnector bridgeConnector = getMeshBridgeConnector();
+		if (bridgeConnector != null) {
+			DuplexTransportConnection bridged =
+					bridgeConnector.openBridgeConnection(uuid);
+			if (bridged != null) {
+				LOG.info("Connected via PulseMesh Bramble bridge");
+				return bridged;
+			}
+		}
+		List<String> candidates = new ArrayList<>();
+		synchronized (knownPeerAddresses) {
+			candidates.addAll(knownPeerAddresses);
+		}
+		try {
+			Collection<BluetoothDevice> bonded = adapter.getBondedDevices();
+			if (bonded != null) {
+				for (BluetoothDevice d : bonded) {
+					if (isCandidatePhoneOrComputer(d)) {
+						String addr = d.getAddress();
+						if (isValidAddress(addr) && !candidates.contains(addr)) {
+							candidates.add(addr);
+						}
+					}
+				}
+			}
+		} catch (SecurityException e) {
+			logException(LOG, WARNING, e);
+		}
+		long now = clock.currentTimeMillis();
+		for (String address : candidates) {
+			String key = address + "|" + uuid;
+			Long nextAllowed = unknownAddrCooldowns.get(key);
+			if (nextAllowed != null && now < nextAllowed) continue;
+			unknownAddrCooldowns.put(key, now + 25_000L);
+			try {
+				if (LOG.isLoggable(INFO)) {
+					LOG.info("Probing unknown contact address "
+							+ scrubMacAddress(address) + " for BT sync");
+				}
+				DuplexTransportConnection conn = connectTo(address, uuid);
+				unknownAddrCooldowns.remove(key);
+				return conn;
+			} catch (IOException ignored) {
+			}
+		}
+		return null;
 	}
 
 	@Override

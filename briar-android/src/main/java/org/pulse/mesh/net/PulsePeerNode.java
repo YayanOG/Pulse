@@ -23,6 +23,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -83,7 +84,13 @@ public class PulsePeerNode implements Closeable {
 
 		default void onMediaChunkFrame(PulsePeerNode peer, int streamId, byte[] payload) {
 		}
+
+		default boolean onBrambleBridgeTunnel(PulsePeerNode peer, String uuid, TunnelSocket socket) {
+			return false;
+		}
 	}
+
+	public static final String BRAMBLE_BRIDGE_HOST_PREFIX = "__pulse_bramble__:";
 
 	public interface DisconnectListener {
 		void onPeerDisconnected(PulsePeerNode peer);
@@ -108,17 +115,19 @@ public class PulsePeerNode implements Closeable {
 	private final AtomicBoolean closed = new AtomicBoolean(false);
 	private final AtomicInteger nextStreamId = new AtomicInteger(1);
 	private final AtomicInteger readerGeneration = new AtomicInteger(0);
+	private final AtomicInteger writerGeneration = new AtomicInteger(0);
 	private final AtomicBoolean writerStarted = new AtomicBoolean(false);
+	private final Object outputStreamLock = new Object();
 
-	// Bounded executor for reader/relay workers (never explodes threads)
+	// Bounded executor for reader/relay workers (never uses CallerRunsPolicy on PulsePeerReader)
 	private final ExecutorService executor = new ThreadPoolExecutor(
-			2, 24, 30L, TimeUnit.SECONDS, new SynchronousQueue<>(),
+			4, 128, 30L, TimeUnit.SECONDS, new SynchronousQueue<>(),
 			r -> {
 				Thread t = new Thread(r, "PulsePeerWorker");
 				t.setDaemon(true);
 				return t;
 			},
-			new ThreadPoolExecutor.CallerRunsPolicy());
+			new ThreadPoolExecutor.AbortPolicy());
 
 	// Priority writer queues (control/voice preempt bulk tunnel data)
 	private final ReentrantLock writerLock = new ReentrantLock();
@@ -128,6 +137,8 @@ public class PulsePeerNode implements Closeable {
 
 	// Outgoing tunnel channels (client side)
 	private final Map<Integer, TunnelSocket> clientTunnels = new ConcurrentHashMap<>();
+	// Incoming Bramble-over-PulseMesh bridge tunnels
+	private final Map<Integer, TunnelSocket> incomingBridgeTunnels = new ConcurrentHashMap<>();
 	// Incoming relay sessions (gateway/server side)
 	private final Map<Integer, RelaySession> relaySessions = new ConcurrentHashMap<>();
 	// Pending cache lookups
@@ -217,27 +228,38 @@ public class PulsePeerNode implements Closeable {
 	private void startWriterLoopIfNeeded() {
 		if (!writerStarted.compareAndSet(false, true)) return;
 		Thread writer = new Thread(() -> {
-			try {
-				while (!closed.get()) {
+			while (!closed.get()) {
+				int gen = writerGeneration.get();
+				try {
 					byte[] packet = pollNextOutgoingPacket();
 					if (packet == null) continue;
-					BufferedOutputStream currentOut = out;
-					currentOut.write(packet);
-					// Batch consecutive queued packets before flushing to minimize BT radio wakeups
-					int batched = 0;
-					while (batched < 8 && !closed.get()) {
-						byte[] next = highPriorityQueue.poll();
-						if (next == null) next = bulkQueue.poll();
-						if (next == null) break;
-						currentOut.write(next);
-						batched++;
+					synchronized (outputStreamLock) {
+						if (gen != writerGeneration.get()) {
+							// Transport upgraded while waiting; re-enqueue or write on new stream
+							gen = writerGeneration.get();
+						}
+						BufferedOutputStream currentOut = out;
+						currentOut.write(packet);
+						// Batch consecutive queued packets before flushing to minimize BT radio wakeups
+						int batched = 0;
+						while (batched < 8 && !closed.get()) {
+							byte[] next = highPriorityQueue.poll();
+							if (next == null) next = bulkQueue.poll();
+							if (next == null) break;
+							currentOut.write(next);
+							batched++;
+						}
+						currentOut.flush();
 					}
-					currentOut.flush();
+				} catch (IOException e) {
+					if (gen == writerGeneration.get()) {
+						close();
+						break;
+					}
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					break;
 				}
-			} catch (IOException e) {
-				close();
-			} catch (InterruptedException e) {
-				Thread.currentThread().interrupt();
 			}
 		}, "PulsePeerWriter-" + peerId);
 		writer.setDaemon(true);
@@ -270,16 +292,25 @@ public class PulsePeerNode implements Closeable {
 			OutputStream newOut, Closeable newCloseable) {
 		if (closed.get()) return;
 		Closeable old = this.transportCloseable;
-		// Advance generation BEFORE closing old socket so old reader exits cleanly without closing peer!
+		// Advance reader & writer generations BEFORE closing old socket so neither loop kills the upgraded peer
 		readerGeneration.incrementAndGet();
-		this.linkType = newLinkType;
-		this.in = wrapInput(newIn);
-		this.out = wrapOutput(newOut);
-		this.transportCloseable = newCloseable;
+		writerGeneration.incrementAndGet();
+		synchronized (outputStreamLock) {
+			this.linkType = newLinkType;
+			this.in = wrapInput(newIn);
+			this.out = wrapOutput(newOut);
+			this.transportCloseable = newCloseable;
+		}
 		applyInitialLinkTelemetry(newLinkType);
-		try {
-			if (old != null && old != newCloseable) old.close();
-		} catch (IOException ignored) {
+		if (old != null && old != newCloseable) {
+			Thread closer = new Thread(() -> {
+				try {
+					old.close();
+				} catch (IOException ignored) {
+				}
+			}, "PulseOldTransportClose");
+			closer.setDaemon(true);
+			closer.start();
 		}
 		startReaderLoop();
 	}
@@ -333,6 +364,8 @@ public class PulsePeerNode implements Closeable {
 					if (credit > 0) {
 						TunnelSocket cts = clientTunnels.get(frame.streamId);
 						if (cts != null) cts.addSendCredit(credit);
+						TunnelSocket bts = incomingBridgeTunnels.get(frame.streamId);
+						if (bts != null) bts.addSendCredit(credit);
 						RelaySession rs = relaySessions.get(frame.streamId);
 						if (rs != null) rs.addSendCredit(credit);
 					}
@@ -344,6 +377,10 @@ public class PulsePeerNode implements Closeable {
 				TunnelSocket c = clientTunnels.remove(frame.streamId);
 				if (c != null) {
 					c.onRemoteClosed();
+				}
+				TunnelSocket b = incomingBridgeTunnels.remove(frame.streamId);
+				if (b != null) {
+					b.onRemoteClosed();
 				}
 				closeRelaySession(frame.streamId);
 				break;
@@ -403,10 +440,16 @@ public class PulsePeerNode implements Closeable {
 			clientTs.pushIncomingData(data);
 			recordTransferSample(data.length);
 		} else {
-			RelaySession rs = relaySessions.get(streamId);
-			if (rs != null) {
-				relayPolicy.recordRelayedBytes(data.length);
-				rs.enqueueOutbound(data);
+			TunnelSocket bridgeTs = incomingBridgeTunnels.get(streamId);
+			if (bridgeTs != null) {
+				bridgeTs.pushIncomingData(data);
+				recordTransferSample(data.length);
+			} else {
+				RelaySession rs = relaySessions.get(streamId);
+				if (rs != null) {
+					relayPolicy.recordRelayedBytes(data.length);
+					rs.enqueueOutbound(data);
+				}
 			}
 		}
 	}
@@ -414,77 +457,105 @@ public class PulsePeerNode implements Closeable {
 	private void closeStreamBothSides(int streamId) {
 		TunnelSocket c = clientTunnels.remove(streamId);
 		if (c != null) c.onRemoteClosed();
+		TunnelSocket b = incomingBridgeTunnels.remove(streamId);
+		if (b != null) b.onRemoteClosed();
 		closeRelaySession(streamId);
 		sendFrameSafe(FRAME_TUNNEL_CLOSE, streamId, new byte[0]);
 	}
 
 	private void handleIncomingTunnelConnect(int streamId, byte[] payload) {
-		executor.execute(() -> {
-			if (!relayPolicy.canRelayNow()) {
-				sendConnectResult(streamId, false, "Relay policy disabled or daily quota reached");
-				return;
-			}
-			boolean connectSent = false;
-			RelaySession session = null;
-			try {
-				ByteBuffer buf = ByteBuffer.wrap(payload);
-				int hostLen = buf.getShort() & 0xFFFF;
-				byte[] hb = new byte[hostLen];
-				buf.get(hb);
-				String host = new String(hb, StandardCharsets.UTF_8);
-				int port = buf.getInt();
+		try {
+			executor.execute(() -> {
+				boolean connectSent = false;
+				boolean keepBridgeOpen = false;
+				RelaySession session = null;
+				try {
+					ByteBuffer buf = ByteBuffer.wrap(payload);
+					int hostLen = buf.getShort() & 0xFFFF;
+					byte[] hb = new byte[hostLen];
+					buf.get(hb);
+					String host = new String(hb, StandardCharsets.UTF_8);
+					int port = buf.getInt();
 
-				Socket socket = relayPolicy.getFirewall().resolveAndConnect(host, port, 12_000);
-				socket.setSoTimeout(RELAY_SO_TIMEOUT_MS);
-				socket.setTcpNoDelay(true);
+					if (host.startsWith(BRAMBLE_BRIDGE_HOST_PREFIX)) {
+						String uuid = host.substring(BRAMBLE_BRIDGE_HOST_PREFIX.length());
+						TunnelSocket bridgeSock = new TunnelSocket(streamId);
+						incomingBridgeTunnels.put(streamId, bridgeSock);
+						if (relayPolicy.onBrambleBridgeTunnel(this, uuid, bridgeSock)) {
+							keepBridgeOpen = true;
+							sendConnectResult(streamId, true, "OK");
+						} else {
+							incomingBridgeTunnels.remove(streamId);
+							sendConnectResult(streamId, false, "No matching local Bramble UUID");
+						}
+						return;
+					}
 
-				session = new RelaySession(streamId, socket);
-				relaySessions.put(streamId, session);
-				session.startWriter();
-				sendConnectResult(streamId, true, "OK");
-				connectSent = true;
+					if (!relayPolicy.canRelayNow()) {
+						sendConnectResult(streamId, false, "Relay policy disabled or daily quota reached");
+						return;
+					}
 
-				InputStream sockIn = new BufferedInputStream(socket.getInputStream(), 32_768);
-				byte[] readBuf = new byte[32_768];
-				while (!closed.get() && !socket.isClosed() && !session.isClosed()) {
-					int n = sockIn.read(readBuf);
-					if (n == -1) break;
-					if (!relayPolicy.canRelayNow()) break;
-					TokenBucketRateLimiter limiter = relayPolicy.getRateLimiter();
-					if (limiter != null) limiter.acquire(n);
-					relayPolicy.recordRelayedBytes(n);
-					byte[] chunk = new byte[n];
-					System.arraycopy(readBuf, 0, chunk, 0, n);
-					session.awaitSendCredit(n);
-					sendTunnelDataFrame(streamId, chunk);
+					Socket socket = relayPolicy.getFirewall().resolveAndConnect(host, port, 12_000);
+					socket.setSoTimeout(RELAY_SO_TIMEOUT_MS);
+					socket.setTcpNoDelay(true);
+
+					session = new RelaySession(streamId, socket);
+					relaySessions.put(streamId, session);
+					session.startWriter();
+					sendConnectResult(streamId, true, "OK");
+					connectSent = true;
+
+					InputStream sockIn = new BufferedInputStream(socket.getInputStream(), 32_768);
+					byte[] readBuf = new byte[32_768];
+					while (!closed.get() && !socket.isClosed() && !session.isClosed()) {
+						int n = sockIn.read(readBuf);
+						if (n == -1) break;
+						if (!relayPolicy.canRelayNow()) break;
+						TokenBucketRateLimiter limiter = relayPolicy.getRateLimiter();
+						if (limiter != null) limiter.acquire(n);
+						relayPolicy.recordRelayedBytes(n);
+						byte[] chunk = new byte[n];
+						System.arraycopy(readBuf, 0, chunk, 0, n);
+						session.awaitSendCredit(n);
+						sendTunnelDataFrame(streamId, chunk);
+					}
+				} catch (Exception e) {
+					if (!connectSent) {
+						sendConnectResult(streamId, false, e.getMessage());
+					}
+				} finally {
+					if (!keepBridgeOpen) {
+						closeRelaySession(streamId);
+						sendFrameSafe(FRAME_TUNNEL_CLOSE, streamId, new byte[0]);
+					}
 				}
-			} catch (Exception e) {
-				if (!connectSent) {
-					sendConnectResult(streamId, false, e.getMessage());
-				}
-			} finally {
-				closeRelaySession(streamId);
-				sendFrameSafe(FRAME_TUNNEL_CLOSE, streamId, new byte[0]);
-			}
-		});
+			});
+		} catch (RejectedExecutionException ree) {
+			sendConnectResult(streamId, false, "Relay executor busy");
+		}
 	}
 
 	private void handleCacheLookup(int streamId, byte[] payload) {
-		executor.execute(() -> {
-			CommunityCacheStore cache = relayPolicy.getCacheStore();
-			if (cache == null || !relayPolicy.canRelayNow()) {
-				sendFrameSafe(FRAME_CACHE_DATA, streamId, new byte[0]);
-				return;
-			}
-			String key = new String(payload, StandardCharsets.UTF_8);
-			byte[] hit = cache.get(key);
-			if (hit != null && hit.length <= MAX_PAYLOAD_BYTES) {
-				relayPolicy.recordRelayedBytes(hit.length);
-				sendFrameSafe(FRAME_CACHE_DATA, streamId, hit);
-			} else {
-				sendFrameSafe(FRAME_CACHE_DATA, streamId, new byte[0]);
-			}
-		});
+		try {
+			executor.execute(() -> {
+				CommunityCacheStore cache = relayPolicy.getCacheStore();
+				if (cache == null || !relayPolicy.canRelayNow()) {
+					sendFrameSafe(FRAME_CACHE_DATA, streamId, new byte[0]);
+					return;
+				}
+				String key = new String(payload, StandardCharsets.UTF_8);
+				byte[] hit = cache.get(key);
+				if (hit != null && hit.length <= MAX_PAYLOAD_BYTES) {
+					relayPolicy.recordRelayedBytes(hit.length);
+					sendFrameSafe(FRAME_CACHE_DATA, streamId, hit);
+				} else {
+					sendFrameSafe(FRAME_CACHE_DATA, streamId, new byte[0]);
+				}
+			});
+		} catch (RejectedExecutionException ree) {
+			sendFrameSafe(FRAME_CACHE_DATA, streamId, new byte[0]);
+		}
 	}
 
 	private void sendConnectResult(int streamId, boolean ok, @Nullable String msg) {
@@ -688,6 +759,10 @@ public class PulsePeerNode implements Closeable {
 			ts.onRemoteClosed();
 		}
 		clientTunnels.clear();
+		for (TunnelSocket ts : incomingBridgeTunnels.values()) {
+			ts.onRemoteClosed();
+		}
+		incomingBridgeTunnels.clear();
 		for (RelaySession rs : relaySessions.values()) {
 			rs.close();
 		}
@@ -750,7 +825,7 @@ public class PulsePeerNode implements Closeable {
 		void enqueueOutbound(byte[] data) {
 			if (sessionClosed.get() || data.length == 0) return;
 			try {
-				if (!outbound.offer(data, 10, TimeUnit.SECONDS)) {
+				if (!outbound.offer(data, 50, TimeUnit.MILLISECONDS)) {
 					closeRelaySession(streamId);
 					sendFrameSafe(FRAME_TUNNEL_CLOSE, streamId, new byte[0]);
 				}
@@ -807,7 +882,7 @@ public class PulsePeerNode implements Closeable {
 	 * Uses a direct bounded queue InputStream (no extra pump thread or PipedStream overhead)
 	 * and sliding-window flow control.
 	 */
-	private final class TunnelSocket extends Socket {
+	public final class TunnelSocket extends Socket {
 		private final int streamId;
 		private final CompletableFuture<Boolean> connectFuture = new CompletableFuture<>();
 		private final BlockingQueue<byte[]> incomingQueue = new ArrayBlockingQueue<>(128);
@@ -836,17 +911,22 @@ public class PulsePeerNode implements Closeable {
 				if (len == 0) return 0;
 				while (currentChunk == null || currentOffset >= currentChunk.length) {
 					if (inputShutdown.get()) return -1;
-					byte[] next;
+					byte[] next = null;
 					try {
 						int t = soTimeoutMs;
-						if (t > 0) {
-							next = incomingQueue.poll(t, TimeUnit.MILLISECONDS);
+						long deadline = t > 0 ? System.currentTimeMillis() + t : 0L;
+						while (next == null) {
+							if (inputShutdown.get()) return -1;
+							long waitMs = t > 0
+									? Math.min(500L, Math.max(1L, deadline - System.currentTimeMillis()))
+									: 500L;
+							next = incomingQueue.poll(waitMs, TimeUnit.MILLISECONDS);
 							if (next == null) {
-								if (sockClosed.get()) return -1;
-								throw new java.net.SocketTimeoutException("Tunnel read timed out");
+								if (sockClosed.get() || inputShutdown.get()) return -1;
+								if (t > 0 && System.currentTimeMillis() >= deadline) {
+									throw new java.net.SocketTimeoutException("Tunnel read timed out");
+								}
 							}
-						} else {
-							next = incomingQueue.take();
 						}
 					} catch (InterruptedException e) {
 						Thread.currentThread().interrupt();
@@ -905,7 +985,7 @@ public class PulsePeerNode implements Closeable {
 		void pushIncomingData(byte[] data) {
 			if (sockClosed.get() || data.length == 0) return;
 			try {
-				if (!incomingQueue.offer(data, 15, TimeUnit.SECONDS)) {
+				if (!incomingQueue.offer(data, 50, TimeUnit.MILLISECONDS)) {
 					close();
 				}
 			} catch (InterruptedException e) {
@@ -1038,6 +1118,7 @@ public class PulsePeerNode implements Closeable {
 		public void close() {
 			if (sockClosed.compareAndSet(false, true)) {
 				clientTunnels.remove(streamId);
+				incomingBridgeTunnels.remove(streamId);
 				incomingQueue.offer(EOF_SENTINEL);
 				synchronized (creditLock) {
 					creditLock.notifyAll();

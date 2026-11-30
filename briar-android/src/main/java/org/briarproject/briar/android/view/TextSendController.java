@@ -44,6 +44,7 @@ public class TextSendController implements TextInputListener {
 
 	private final CharSequence defaultHint;
 	private final boolean allowEmptyText;
+	private boolean galleryButtonEnabled = false;
 
 	public TextSendController(TextInputView v, SendListener listener,
 			boolean allowEmptyText) {
@@ -105,6 +106,16 @@ public class TextSendController implements TextInputListener {
 		updateViewState();
 	}
 
+	public void enableGalleryButton(@Nullable View.OnClickListener listener) {
+		if (compositeSendButton instanceof CompositeSendButton) {
+			CompositeSendButton btn = (CompositeSendButton) compositeSendButton;
+			btn.setImagesSupported();
+			btn.setOnImageClickListener(listener);
+			galleryButtonEnabled = listener != null;
+			updateViewState();
+		}
+	}
+
 	@CallSuper
 	protected void updateViewState() {
 		textInput.setEnabled(isTextInputEnabled());
@@ -114,6 +125,9 @@ public class TextSendController implements TextInputListener {
 			CompositeSendButton sendButton =
 					(CompositeSendButton) compositeSendButton;
 			sendButton.setBombVisible(isBombVisible());
+			if (galleryButtonEnabled) {
+				sendButton.showImageButton(textIsEmpty, isSendButtonEnabled());
+			}
 		}
 	}
 

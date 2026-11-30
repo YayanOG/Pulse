@@ -21,6 +21,8 @@ import org.briarproject.bramble.api.lifecycle.Service;
 import org.briarproject.bramble.api.plugin.BluetoothConstants;
 import org.briarproject.bramble.api.plugin.Plugin;
 import org.briarproject.bramble.api.plugin.PluginManager;
+import org.briarproject.bramble.api.plugin.duplex.AbstractDuplexTransportConnection;
+import org.briarproject.bramble.api.plugin.duplex.DuplexTransportConnection;
 import org.briarproject.bramble.api.plugin.event.ConnectionClosedEvent;
 import org.briarproject.bramble.api.plugin.event.ConnectionOpenedEvent;
 import org.briarproject.bramble.plugin.bluetooth.BluetoothPlugin;
@@ -183,6 +185,7 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 		bluetoothTransport.setPreferClassicEdr(pulsePreferences.isPreferBluetoothClassicEdr());
 		batteryManager.start();
 		batteryManager.addListener(this);
+		registerBrambleBridge();
 		syncCapabilitiesToCore(initialFlags);
 		wifiDirectTransport.start(initialFlags);
 		bluetoothTransport.start(initialFlags);
@@ -205,8 +208,37 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 
 	public void refreshTransports() {
 		if (!started.get()) return;
+		registerBrambleBridge();
 		notifyBrambleBtPermissionsGranted();
 		syncCapabilitiesAndTransports();
+	}
+
+	private void registerBrambleBridge() {
+		Plugin plugin = pluginManager.getPlugin(BluetoothConstants.ID);
+		if (plugin instanceof BluetoothPlugin) {
+			((BluetoothPlugin) plugin).setMeshBridgeConnector(this::openBrambleBridgeConnection);
+		}
+	}
+
+	@Nullable
+	private DuplexTransportConnection openBrambleBridgeConnection(String uuid) {
+		Plugin plugin = pluginManager.getPlugin(BluetoothConstants.ID);
+		if (!(plugin instanceof BluetoothPlugin)) return null;
+		java.util.List<PulsePeerNode> peers = new java.util.ArrayList<>(router.getConnectedPeers());
+		peers.sort((a, b) -> Boolean.compare(!a.getLinkType().isBluetooth(), !b.getLinkType().isBluetooth()));
+		for (PulsePeerNode peer : peers) {
+			if (!peer.isConnected()) continue;
+			try {
+				Socket sock = peer.openBlindTunnelSocket(
+						PulsePeerNode.BRAMBLE_BRIDGE_HOST_PREFIX + uuid, 1, 5_000);
+				Log.i(TAG, "Opened Bramble-over-PulseMesh bridge to peer=" + peer.getPeerId()
+						+ " via " + peer.getLinkType());
+				return new PulseBridgeTransportConnection(plugin, sock);
+			} catch (IOException ignored) {
+				// Remote peer UUID mismatch or busy; try next peer or fallback
+			}
+		}
+		return null;
 	}
 
 	public void notifyBrambleBtPermissionsGranted() {
@@ -338,6 +370,15 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 					bluetoothTransport.markDisconnected(remoteKey);
 					socket.close();
 					return;
+				}
+				registerBrambleBridge();
+				if (linkType == PulsePeerNode.LinkType.BLUETOOTH_CLASSIC
+						&& socket.getRemoteDevice() != null) {
+					String remoteBtAddr = socket.getRemoteDevice().getAddress();
+					Plugin btPlugin = pluginManager.getPlugin(BluetoothConstants.ID);
+					if (btPlugin instanceof BluetoothPlugin && remoteBtAddr != null) {
+						((BluetoothPlugin) btPlugin).registerKnownPeerAddress(remoteBtAddr);
+					}
 				}
 				InputStream in = socket.getInputStream();
 				OutputStream out = socket.getOutputStream();
@@ -637,6 +678,47 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 	public void onMediaChunkFrame(PulsePeerNode peer, int streamId, byte[] payload) {
 		for (MeshFrameListener l : frameListeners) {
 			l.onMediaChunk(peer, streamId, payload);
+		}
+	}
+
+	@Override
+	public boolean onBrambleBridgeTunnel(PulsePeerNode peer, String uuid,
+			PulsePeerNode.TunnelSocket socket) {
+		Plugin plugin = pluginManager.getPlugin(BluetoothConstants.ID);
+		if (!(plugin instanceof BluetoothPlugin)) return false;
+		BluetoothPlugin btPlugin = (BluetoothPlugin) plugin;
+		btPlugin.setMeshBridgeConnector(this::openBrambleBridgeConnection);
+		DuplexTransportConnection conn = new PulseBridgeTransportConnection(btPlugin, socket);
+		boolean accepted = btPlugin.acceptBridgeConnection(uuid, conn);
+		if (accepted) {
+			Log.i(TAG, "Accepted Bramble-over-PulseMesh bridge from peer=" + peer.getPeerId()
+					+ " via " + peer.getLinkType());
+		}
+		return accepted;
+	}
+
+	private static final class PulseBridgeTransportConnection
+			extends AbstractDuplexTransportConnection {
+		private final Socket socket;
+
+		PulseBridgeTransportConnection(Plugin plugin, Socket socket) {
+			super(plugin);
+			this.socket = socket;
+		}
+
+		@Override
+		protected InputStream getInputStream() throws IOException {
+			return socket.getInputStream();
+		}
+
+		@Override
+		protected OutputStream getOutputStream() throws IOException {
+			return socket.getOutputStream();
+		}
+
+		@Override
+		protected void closeConnection(boolean exception) throws IOException {
+			socket.close();
 		}
 	}
 
