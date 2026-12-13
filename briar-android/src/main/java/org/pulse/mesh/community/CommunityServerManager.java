@@ -6,6 +6,7 @@ import android.content.SharedPreferences;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.preference.PreferenceManager;
@@ -23,6 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
+import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 
@@ -40,6 +42,10 @@ public class CommunityServerManager {
 
 	public interface Listener {
 		void onCommunityServerStateChanged(CommunityStats stats);
+	}
+
+	public interface UplinkListener {
+		void onUplinkChanged(boolean hasInternetUplink);
 	}
 
 	public static final class CommunityStats {
@@ -98,13 +104,16 @@ public class CommunityServerManager {
 
 	private final AtomicBoolean baseStationEnabled = new AtomicBoolean(false);
 	private final AtomicBoolean shareInternetEnabled = new AtomicBoolean(false);
+	private final AtomicBoolean pausedLowBattery = new AtomicBoolean(false);
 	private final AtomicInteger maxSpeedMbps = new AtomicInteger(25);
 	private final AtomicInteger dailyLimitGb = new AtomicInteger(10);
 	private final AtomicInteger minBatteryPct = new AtomicInteger(20);
 	private final AtomicLong dailyBytesShared = new AtomicLong(0L);
 	private volatile int trackedDayOfYear;
 	private volatile long lastStatsNotifyMs = 0L;
+	private volatile boolean lastUplinkState = false;
 	private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
+	private final CopyOnWriteArrayList<UplinkListener> uplinkListeners = new CopyOnWriteArrayList<>();
 
 	@Inject
 	public CommunityServerManager(Application app, PulseMultipathRouter router,
@@ -141,6 +150,54 @@ public class CommunityServerManager {
 		this.router.setLocalCache(this.cacheStore);
 		this.router.setShareInternetEnabled(this.shareInternetEnabled.get());
 		this.router.addStatusListener(snap -> notifyListenersThrottled());
+		this.lastUplinkState = hasSystemInternetUplink();
+		registerUplinkNetworkCallback();
+	}
+
+	private void registerUplinkNetworkCallback() {
+		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return;
+		try {
+			ConnectivityManager cm = (ConnectivityManager)
+					app.getSystemService(Context.CONNECTIVITY_SERVICE);
+			if (cm == null) return;
+			cm.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {
+				@Override
+				public void onAvailable(Network network) {
+					checkAndNotifyUplinkChanged();
+				}
+
+				@Override
+				public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+					checkAndNotifyUplinkChanged();
+				}
+
+				@Override
+				public void onLost(Network network) {
+					checkAndNotifyUplinkChanged();
+				}
+			});
+		} catch (Exception ignored) {
+		}
+	}
+
+	private void checkAndNotifyUplinkChanged() {
+		boolean now = hasSystemInternetUplink();
+		if (now != lastUplinkState) {
+			lastUplinkState = now;
+			Log.i(TAG, "System internet uplink changed -> " + now);
+			for (UplinkListener l : uplinkListeners) {
+				l.onUplinkChanged(now);
+			}
+			notifyListeners();
+		}
+	}
+
+	public void addUplinkListener(UplinkListener listener) {
+		uplinkListeners.addIfAbsent(listener);
+	}
+
+	public boolean isPausedLowBattery() {
+		return pausedLowBattery.get();
 	}
 
 	public PrivateNetworkFirewall getFirewall() {
@@ -242,11 +299,10 @@ public class CommunityServerManager {
 		int battery = getBatteryPercentage();
 		boolean charging = isDeviceCharging();
 		if (!charging && battery > 0 && battery <= minBatteryPct.get()) {
-			if (baseStationEnabled.get()) {
-				setBaseStationEnabled(false);
-			}
+			pausedLowBattery.set(true);
 			return false;
 		}
+		pausedLowBattery.set(false);
 		return hasSystemInternetUplink();
 	}
 
@@ -286,7 +342,7 @@ public class CommunityServerManager {
 				Network active = cm.getActiveNetwork();
 				if (active == null) return false;
 				NetworkCapabilities caps = cm.getNetworkCapabilities(active);
-				return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+				return hasValidatedInternetCapabilities(caps);
 			} else {
 				android.net.NetworkInfo info = cm.getActiveNetworkInfo();
 				return info != null && info.isConnected();
@@ -294,6 +350,17 @@ public class CommunityServerManager {
 		} catch (Exception e) {
 			return false;
 		}
+	}
+
+	public static boolean hasValidatedInternetCapabilities(@Nullable NetworkCapabilities caps) {
+		if (caps == null
+				|| !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+				|| !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+			return false;
+		}
+		return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+				|| caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+				|| caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
 	}
 
 	public int getBatteryPercentage() {

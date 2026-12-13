@@ -270,6 +270,10 @@ class PulseCapabilityManagerImpl implements PulseCapabilityManager,
 					}
 				} catch (DbException e) {
 					logException(LOG, WARNING, e);
+				} catch (IllegalArgumentException e) {
+					logException(LOG, WARNING, e);
+				} catch (RuntimeException e) {
+					logException(LOG, WARNING, e);
 				}
 			}
 		});
@@ -298,6 +302,8 @@ class PulseCapabilityManagerImpl implements PulseCapabilityManager,
 			clientHelper.addLocalMessage(txn, m, meta, true, true);
 		} catch (FormatException e) {
 			throw new DbException(e);
+		} catch (IllegalArgumentException e) {
+			logException(LOG, WARNING, e);
 		}
 	}
 

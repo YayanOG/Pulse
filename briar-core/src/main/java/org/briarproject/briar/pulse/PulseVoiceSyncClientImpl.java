@@ -328,6 +328,10 @@ public class PulseVoiceSyncClientImpl implements PulseVoiceSyncClient, OpenDatab
 					logException(LOG, WARNING, e);
 				} catch (FormatException e) {
 					logException(LOG, WARNING, e);
+				} catch (IllegalArgumentException e) {
+					logException(LOG, WARNING, e);
+				} catch (RuntimeException e) {
+					logException(LOG, WARNING, e);
 				}
 			}
 		});
