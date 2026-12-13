@@ -14,6 +14,7 @@ import java.net.Socket;
 import java.net.SocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
@@ -54,10 +55,15 @@ public class PulsePeerNode implements Closeable {
 		BLUETOOTH,
 		BLUETOOTH_CLASSIC,
 		BLUETOOTH_BLE,
+		WIFI_LAN,
 		WIFI_DIRECT;
 
 		public boolean isBluetooth() {
 			return this == BLUETOOTH || this == BLUETOOTH_CLASSIC || this == BLUETOOTH_BLE;
+		}
+
+		public boolean isWifi() {
+			return this == WIFI_DIRECT || this == WIFI_LAN;
 		}
 	}
 
@@ -82,7 +88,14 @@ public class PulsePeerNode implements Closeable {
 		default void onVoiceOpusFrame(PulsePeerNode peer, int streamId, byte[] payload) {
 		}
 
+		default void onVoiceOpusLiveFrame(PulsePeerNode peer, int streamId, byte[] payload) {
+		}
+
 		default void onMediaChunkFrame(PulsePeerNode peer, int streamId, byte[] payload) {
+		}
+
+		default boolean canAcceptBrambleBridgeTunnel(String uuid) {
+			return false;
 		}
 
 		default boolean onBrambleBridgeTunnel(PulsePeerNode peer, String uuid, TunnelSocket socket) {
@@ -108,6 +121,10 @@ public class PulsePeerNode implements Closeable {
 	private volatile BufferedOutputStream out;
 	private volatile Closeable transportCloseable;
 	private volatile HelloPayload remoteHello;
+	private volatile boolean identityVerified = false;
+	private volatile String verifiedAuthorHex = "";
+	@Nullable
+	private volatile byte[] linkVoiceSessionKey = null;
 	private final RelayPolicy relayPolicy;
 	private final CopyOnWriteArrayList<DisconnectListener> disconnectListeners =
 			new CopyOnWriteArrayList<>();
@@ -151,6 +168,7 @@ public class PulsePeerNode implements Closeable {
 	private final AtomicLong windowBytes = new AtomicLong(0L);
 	private volatile long windowStartMs = System.currentTimeMillis();
 	private volatile long lastPingSentMs = 0L;
+	private volatile long lastFrameReceivedMs = System.currentTimeMillis();
 	private final AtomicInteger missedPongs = new AtomicInteger(0);
 
 	public PulsePeerNode(String peerId, LinkType linkType,
@@ -179,7 +197,7 @@ public class PulsePeerNode implements Closeable {
 	}
 
 	private void applyInitialLinkTelemetry(LinkType type) {
-		if (type == LinkType.WIFI_DIRECT) {
+		if (type == LinkType.WIFI_DIRECT || type == LinkType.WIFI_LAN) {
 			this.ewmaThroughputBps.set(Math.max(this.ewmaThroughputBps.get(), 8_000_000L));
 			this.rttMs.set(18L);
 		} else if (type == LinkType.BLUETOOTH_CLASSIC) {
@@ -316,6 +334,7 @@ public class PulsePeerNode implements Closeable {
 	}
 
 	private void handleFrame(Frame frame) {
+		lastFrameReceivedMs = System.currentTimeMillis();
 		missedPongs.set(0);
 		switch (frame.type) {
 			case FRAME_HELLO:
@@ -428,6 +447,10 @@ public class PulsePeerNode implements Closeable {
 				relayPolicy.onVoiceOpusFrame(this, frame.streamId, frame.payload);
 				break;
 
+			case FRAME_VOICE_OPUS_LIVE:
+				relayPolicy.onVoiceOpusLiveFrame(this, frame.streamId, frame.payload);
+				break;
+
 			case FRAME_MEDIA_CHUNK:
 				relayPolicy.onMediaChunkFrame(this, frame.streamId, frame.payload);
 				break;
@@ -479,14 +502,18 @@ public class PulsePeerNode implements Closeable {
 
 					if (host.startsWith(BRAMBLE_BRIDGE_HOST_PREFIX)) {
 						String uuid = host.substring(BRAMBLE_BRIDGE_HOST_PREFIX.length());
+						if (!relayPolicy.canAcceptBrambleBridgeTunnel(uuid)) {
+							sendConnectResult(streamId, false, "No matching local Bramble UUID");
+							return;
+						}
 						TunnelSocket bridgeSock = new TunnelSocket(streamId);
 						incomingBridgeTunnels.put(streamId, bridgeSock);
+						sendConnectResult(streamId, true, "OK");
 						if (relayPolicy.onBrambleBridgeTunnel(this, uuid, bridgeSock)) {
 							keepBridgeOpen = true;
-							sendConnectResult(streamId, true, "OK");
 						} else {
 							incomingBridgeTunnels.remove(streamId);
-							sendConnectResult(streamId, false, "No matching local Bramble UUID");
+							bridgeSock.close();
 						}
 						return;
 					}
@@ -629,10 +656,15 @@ public class PulsePeerNode implements Closeable {
 
 	public boolean sendPing() {
 		if (closed.get()) return false;
-		int missed = missedPongs.incrementAndGet();
-		if (missed > 3) {
-			close();
-			return false;
+		long silentMs = System.currentTimeMillis() - lastFrameReceivedMs;
+		if (silentMs > 30_000L) {
+			int missed = missedPongs.incrementAndGet();
+			if (missed > 4) {
+				close();
+				return false;
+			}
+		} else {
+			missedPongs.set(0);
 		}
 		lastPingSentMs = System.currentTimeMillis();
 		sendFrameSafe(FRAME_PING, 0, new byte[]{1});
@@ -656,8 +688,10 @@ public class PulsePeerNode implements Closeable {
 		byte[] packet = encodeFrameBytes(type, streamId, payload);
 		boolean high = isHighPriorityFrame(type);
 		BlockingQueue<byte[]> targetQueue = high ? highPriorityQueue : bulkQueue;
+		long timeoutMs = (type == FRAME_VOICE_OPUS || type == FRAME_VOICE_OPUS_LIVE)
+				? 50L : 10_000L;
 		try {
-			if (!targetQueue.offer(packet, 10, TimeUnit.SECONDS)) {
+			if (!targetQueue.offer(packet, timeoutMs, TimeUnit.MILLISECONDS)) {
 				throw new IOException("Outgoing peer queue saturated");
 			}
 		} catch (InterruptedException e) {
@@ -679,10 +713,13 @@ public class PulsePeerNode implements Closeable {
 				&& type != FRAME_DTN_BUNDLE;
 	}
 
-	public void sendFrameSafe(byte type, int streamId, byte[] payload) {
+	public boolean sendFrameSafe(byte type, int streamId, byte[] payload) {
+		if (closed.get()) return false;
 		try {
 			sendFrame(type, streamId, payload);
+			return true;
 		} catch (IOException ignored) {
+			return false;
 		}
 	}
 
@@ -723,6 +760,30 @@ public class PulsePeerNode implements Closeable {
 
 	public HelloPayload getRemoteHello() {
 		return remoteHello;
+	}
+
+	public boolean isIdentityVerified() {
+		return identityVerified;
+	}
+
+	public String getVerifiedAuthorHex() {
+		return verifiedAuthorHex;
+	}
+
+	@Nullable
+	public byte[] getLinkVoiceSessionKey() {
+		byte[] key = linkVoiceSessionKey;
+		return key == null ? null : key.clone();
+	}
+
+	public void setAuthenticatedIdentity(String verifiedAuthorHex,
+			@Nullable byte[] linkVoiceSessionKey) {
+		if (verifiedAuthorHex != null && !verifiedAuthorHex.isEmpty()) {
+			this.verifiedAuthorHex = verifiedAuthorHex.toLowerCase(Locale.US);
+			this.linkVoiceSessionKey = linkVoiceSessionKey == null
+					? null : linkVoiceSessionKey.clone();
+			this.identityVerified = true;
+		}
 	}
 
 	public boolean hasInternetUplink() {
@@ -787,7 +848,7 @@ public class PulsePeerNode implements Closeable {
 	private final class RelaySession {
 		private final int streamId;
 		private final Socket socket;
-		private final BlockingQueue<byte[]> outbound = new ArrayBlockingQueue<>(64);
+		private final BlockingQueue<byte[]> outbound = new ArrayBlockingQueue<>(256);
 		private final AtomicBoolean sessionClosed = new AtomicBoolean(false);
 		private final AtomicInteger sendCredit = new AtomicInteger(STREAM_WINDOW_BYTES);
 		private final Object creditLock = new Object();
@@ -825,7 +886,7 @@ public class PulsePeerNode implements Closeable {
 		void enqueueOutbound(byte[] data) {
 			if (sessionClosed.get() || data.length == 0) return;
 			try {
-				if (!outbound.offer(data, 50, TimeUnit.MILLISECONDS)) {
+				if (!outbound.offer(data, 5_000, TimeUnit.MILLISECONDS)) {
 					closeRelaySession(streamId);
 					sendFrameSafe(FRAME_TUNNEL_CLOSE, streamId, new byte[0]);
 				}
@@ -885,7 +946,7 @@ public class PulsePeerNode implements Closeable {
 	public final class TunnelSocket extends Socket {
 		private final int streamId;
 		private final CompletableFuture<Boolean> connectFuture = new CompletableFuture<>();
-		private final BlockingQueue<byte[]> incomingQueue = new ArrayBlockingQueue<>(128);
+		private final BlockingQueue<byte[]> incomingQueue = new ArrayBlockingQueue<>(1024);
 		private final AtomicBoolean sockClosed = new AtomicBoolean(false);
 		private final AtomicBoolean inputShutdown = new AtomicBoolean(false);
 		private final AtomicBoolean outputShutdown = new AtomicBoolean(false);
@@ -985,7 +1046,7 @@ public class PulsePeerNode implements Closeable {
 		void pushIncomingData(byte[] data) {
 			if (sockClosed.get() || data.length == 0) return;
 			try {
-				if (!incomingQueue.offer(data, 50, TimeUnit.MILLISECONDS)) {
+				if (!incomingQueue.offer(data, 5_000, TimeUnit.MILLISECONDS)) {
 					close();
 				}
 			} catch (InterruptedException e) {

@@ -6,6 +6,8 @@ import org.briarproject.bramble.api.event.EventBus;
 import org.briarproject.bramble.api.identity.IdentityManager;
 import org.briarproject.bramble.api.lifecycle.LifecycleManager;
 import org.briarproject.bramble.api.plugin.PluginManager;
+import org.briarproject.bramble.api.contact.ContactManager;
+import org.briarproject.bramble.api.crypto.CryptoComponent;
 import org.briarproject.briar.api.pulse.PulseCapabilityManager;
 import org.pulse.mesh.community.CommunityServerManager;
 import org.pulse.mesh.net.PulseBatteryManager;
@@ -46,11 +48,13 @@ public class PulseMeshModule {
 			PulsePreferences pulsePreferences,
 			PulseBatteryManager batteryManager,
 			PluginManager pluginManager,
-			IdentityManager identityManager) {
+			IdentityManager identityManager,
+			CryptoComponent crypto,
+			ContactManager contactManager) {
 		PulseMeshCoordinator coordinator = new PulseMeshCoordinator(
 				app, eventBus, router, communityServerManager, dtnManager,
 				capabilityManager, pulsePreferences, batteryManager,
-				pluginManager, identityManager);
+				pluginManager, identityManager, crypto, contactManager);
 		lifecycleManager.registerService(coordinator);
 		return coordinator;
 	}

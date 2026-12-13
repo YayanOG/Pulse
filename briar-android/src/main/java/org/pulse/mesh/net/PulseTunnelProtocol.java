@@ -9,9 +9,16 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.zip.CRC32;
 import java.util.zip.Deflater;
 import java.util.zip.Inflater;
+
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
 import io.airlift.compress.zstd.ZstdInputStream;
 
@@ -45,6 +52,11 @@ public final class PulseTunnelProtocol {
 	public static final byte FRAME_VOICE_SIGNAL = 18;
 	public static final byte FRAME_VOICE_OPUS = 19;
 	public static final byte FRAME_MEDIA_CHUNK = 20;
+	public static final byte FRAME_VOICE_OPUS_LIVE = 21;
+	public static final byte FRAME_AUTH_PROOF = 22;
+
+	public static final String AUTH_SIGNATURE_LABEL = "org.pulse.mesh/PEER_AUTH_V1";
+	public static final String VOICE_KEY_DERIVE_LABEL = "org.pulse.mesh/VOICE_LINK_KEY_V1";
 
 	public static final byte CODEC_DEFLATE = 1;
 	public static final byte CODEC_ZSTD = 2;
@@ -82,18 +94,31 @@ public final class PulseTunnelProtocol {
 		public final String wifiDirectToken;
 		public final String classicBtAddress;
 		public final String authorIdHex;
+		public final byte[] authNonce;
+		public final byte[] ephemeralPublicKey;
 
 		public HelloPayload(String nodeId, int nodeFlags, int maxSharedMbps,
 				int cacheSizeMb, int batteryPct, String wifiDirectHost,
 				int wifiDirectPort, String wifiDirectToken) {
 			this(nodeId, nodeFlags, maxSharedMbps, cacheSizeMb, batteryPct,
-					wifiDirectHost, wifiDirectPort, wifiDirectToken, "", "");
+					wifiDirectHost, wifiDirectPort, wifiDirectToken, "", "",
+					new byte[0], new byte[0]);
 		}
 
 		public HelloPayload(String nodeId, int nodeFlags, int maxSharedMbps,
 				int cacheSizeMb, int batteryPct, String wifiDirectHost,
 				int wifiDirectPort, String wifiDirectToken,
 				String classicBtAddress, String authorIdHex) {
+			this(nodeId, nodeFlags, maxSharedMbps, cacheSizeMb, batteryPct,
+					wifiDirectHost, wifiDirectPort, wifiDirectToken,
+					classicBtAddress, authorIdHex, new byte[0], new byte[0]);
+		}
+
+		public HelloPayload(String nodeId, int nodeFlags, int maxSharedMbps,
+				int cacheSizeMb, int batteryPct, String wifiDirectHost,
+				int wifiDirectPort, String wifiDirectToken,
+				String classicBtAddress, String authorIdHex,
+				byte[] authNonce, byte[] ephemeralPublicKey) {
 			this.nodeId = nodeId;
 			this.nodeFlags = nodeFlags;
 			this.maxSharedMbps = maxSharedMbps;
@@ -104,6 +129,8 @@ public final class PulseTunnelProtocol {
 			this.wifiDirectToken = wifiDirectToken == null ? "" : wifiDirectToken;
 			this.classicBtAddress = classicBtAddress == null ? "" : classicBtAddress;
 			this.authorIdHex = authorIdHex == null ? "" : authorIdHex;
+			this.authNonce = authNonce == null ? new byte[0] : authNonce.clone();
+			this.ephemeralPublicKey = ephemeralPublicKey == null ? new byte[0] : ephemeralPublicKey.clone();
 		}
 
 		public byte[] encode() {
@@ -115,7 +142,8 @@ public final class PulseTunnelProtocol {
 			ByteBuffer buf = ByteBuffer.allocate(
 					2 + idBytes.length + 4 + 4 + 4 + 4 +
 							2 + hostBytes.length + 4 + 2 + tokBytes.length +
-							2 + btBytes.length + 2 + authBytes.length);
+							2 + btBytes.length + 2 + authBytes.length +
+							2 + authNonce.length + 2 + ephemeralPublicKey.length);
 			buf.putShort((short) idBytes.length);
 			buf.put(idBytes);
 			buf.putInt(nodeFlags);
@@ -131,6 +159,10 @@ public final class PulseTunnelProtocol {
 			buf.put(btBytes);
 			buf.putShort((short) authBytes.length);
 			buf.put(authBytes);
+			buf.putShort((short) authNonce.length);
+			if (authNonce.length > 0) buf.put(authNonce);
+			buf.putShort((short) ephemeralPublicKey.length);
+			if (ephemeralPublicKey.length > 0) buf.put(ephemeralPublicKey);
 			return buf.array();
 		}
 
@@ -150,6 +182,8 @@ public final class PulseTunnelProtocol {
 			String token = "";
 			String btAddr = "";
 			String authorHex = "";
+			byte[] nonce = new byte[0];
+			byte[] ephPub = new byte[0];
 			if (buf.remaining() >= 2) {
 				int hostLen = buf.getShort() & 0xFFFF;
 				if (buf.remaining() >= hostLen + 4) {
@@ -175,6 +209,20 @@ public final class PulseTunnelProtocol {
 											byte[] ab = new byte[authLen];
 											buf.get(ab);
 											authorHex = new String(ab, StandardCharsets.UTF_8);
+											if (buf.remaining() >= 2) {
+												int nonceLen = buf.getShort() & 0xFFFF;
+												if (nonceLen <= buf.remaining()) {
+													nonce = new byte[nonceLen];
+													if (nonceLen > 0) buf.get(nonce);
+													if (buf.remaining() >= 2) {
+														int ephLen = buf.getShort() & 0xFFFF;
+														if (ephLen <= buf.remaining()) {
+															ephPub = new byte[ephLen];
+															if (ephLen > 0) buf.get(ephPub);
+														}
+													}
+												}
+											}
 										}
 									}
 								}
@@ -184,7 +232,210 @@ public final class PulseTunnelProtocol {
 				}
 			}
 			return new HelloPayload(new String(idBytes, StandardCharsets.UTF_8),
-					flags, mbps, cacheMb, battery, host, port, token, btAddr, authorHex);
+					flags, mbps, cacheMb, battery, host, port, token, btAddr, authorHex,
+					nonce, ephPub);
+		}
+	}
+
+	/**
+	 * Signed peer identity proof exchanged during mesh handshake (Ed25519 challenge-response).
+	 */
+	public static final class AuthProofPayload {
+		public final String authorIdHex;
+		public final int authorFormatVersion;
+		public final String authorName;
+		public final byte[] authorPublicKey;
+		public final byte[] signature;
+		public final byte[] challengeNonceEcho;
+
+		public AuthProofPayload(String authorIdHex, int authorFormatVersion,
+				String authorName, byte[] authorPublicKey,
+				byte[] signature, byte[] challengeNonceEcho) {
+			this.authorIdHex = authorIdHex == null ? "" : authorIdHex;
+			this.authorFormatVersion = authorFormatVersion;
+			this.authorName = authorName == null ? "" : authorName;
+			this.authorPublicKey = authorPublicKey == null ? new byte[0] : authorPublicKey.clone();
+			this.signature = signature == null ? new byte[0] : signature.clone();
+			this.challengeNonceEcho = challengeNonceEcho == null ? new byte[0] : challengeNonceEcho.clone();
+		}
+
+		public byte[] encode() {
+			byte[] idBytes = authorIdHex.getBytes(StandardCharsets.UTF_8);
+			byte[] nameBytes = authorName.getBytes(StandardCharsets.UTF_8);
+			ByteBuffer buf = ByteBuffer.allocate(
+					2 + idBytes.length + 4 + 2 + nameBytes.length
+							+ 2 + authorPublicKey.length
+							+ 2 + signature.length
+							+ 2 + challengeNonceEcho.length);
+			buf.putShort((short) idBytes.length);
+			buf.put(idBytes);
+			buf.putInt(authorFormatVersion);
+			buf.putShort((short) nameBytes.length);
+			buf.put(nameBytes);
+			buf.putShort((short) authorPublicKey.length);
+			buf.put(authorPublicKey);
+			buf.putShort((short) signature.length);
+			buf.put(signature);
+			buf.putShort((short) challengeNonceEcho.length);
+			buf.put(challengeNonceEcho);
+			return buf.array();
+		}
+
+		public static AuthProofPayload decode(byte[] data) throws IOException {
+			if (data == null || data.length < 14) {
+				throw new IOException("Truncated auth proof");
+			}
+			ByteBuffer buf = ByteBuffer.wrap(data);
+			if (buf.remaining() < 2) throw new IOException("Truncated auth proof id");
+			int idLen = buf.getShort() & 0xFFFF;
+			if (idLen > buf.remaining()) throw new IOException("Invalid auth proof id length");
+			byte[] idBytes = new byte[idLen];
+			buf.get(idBytes);
+
+			if (buf.remaining() < 4 + 2) throw new IOException("Truncated auth proof version");
+			int ver = buf.getInt();
+			int nameLen = buf.getShort() & 0xFFFF;
+			if (nameLen > buf.remaining()) throw new IOException("Invalid auth proof name length");
+			byte[] nameBytes = new byte[nameLen];
+			buf.get(nameBytes);
+
+			if (buf.remaining() < 2) throw new IOException("Truncated auth proof pubkey len");
+			int pkLen = buf.getShort() & 0xFFFF;
+			if (pkLen > buf.remaining()) throw new IOException("Invalid auth proof pubkey length");
+			byte[] pkBytes = new byte[pkLen];
+			buf.get(pkBytes);
+
+			if (buf.remaining() < 2) throw new IOException("Truncated auth proof sig len");
+			int sigLen = buf.getShort() & 0xFFFF;
+			if (sigLen > buf.remaining()) throw new IOException("Invalid auth proof sig length");
+			byte[] sigBytes = new byte[sigLen];
+			buf.get(sigBytes);
+
+			if (buf.remaining() < 2) throw new IOException("Truncated auth proof nonce len");
+			int nonceLen = buf.getShort() & 0xFFFF;
+			if (nonceLen > buf.remaining()) throw new IOException("Invalid auth proof nonce length");
+			byte[] nonceBytes = new byte[nonceLen];
+			buf.get(nonceBytes);
+
+			return new AuthProofPayload(
+					new String(idBytes, StandardCharsets.UTF_8),
+					ver,
+					new String(nameBytes, StandardCharsets.UTF_8),
+					pkBytes,
+					sigBytes,
+					nonceBytes);
+		}
+
+		public static byte[] buildAuthTranscript(String signerAuthorHex,
+				String signerNodeId, String peerNodeId,
+				byte[] signerNonce, byte[] peerChallengeNonce,
+				byte[] signerEphPub, byte[] peerEphPub) {
+			byte[] aHex = (signerAuthorHex == null ? "" : signerAuthorHex)
+					.getBytes(StandardCharsets.UTF_8);
+			byte[] sNode = (signerNodeId == null ? "" : signerNodeId)
+					.getBytes(StandardCharsets.UTF_8);
+			byte[] pNode = (peerNodeId == null ? "" : peerNodeId)
+					.getBytes(StandardCharsets.UTF_8);
+			byte[] sN = signerNonce == null ? new byte[0] : signerNonce;
+			byte[] pN = peerChallengeNonce == null ? new byte[0] : peerChallengeNonce;
+			byte[] sE = signerEphPub == null ? new byte[0] : signerEphPub;
+			byte[] pE = peerEphPub == null ? new byte[0] : peerEphPub;
+			ByteBuffer buf = ByteBuffer.allocate(
+					4 + aHex.length + 4 + sNode.length + 4 + pNode.length
+							+ 4 + sN.length + 4 + pN.length
+							+ 4 + sE.length + 4 + pE.length);
+			putLengthPrefixed(buf, aHex);
+			putLengthPrefixed(buf, sNode);
+			putLengthPrefixed(buf, pNode);
+			putLengthPrefixed(buf, sN);
+			putLengthPrefixed(buf, pN);
+			putLengthPrefixed(buf, sE);
+			putLengthPrefixed(buf, pE);
+			return buf.array();
+		}
+
+		private static void putLengthPrefixed(ByteBuffer buf, byte[] data) {
+			buf.putInt(data.length);
+			if (data.length > 0) buf.put(data);
+		}
+	}
+
+	/**
+	 * AEAD (AES-256-GCM) encryption for voice payloads in transit over mesh links.
+	 */
+	public static final class VoiceCrypto {
+		public static final byte CRYPTO_VERSION_AES_GCM = 1;
+		public static final int GCM_IV_BYTES = 12;
+		public static final int GCM_TAG_BITS = 128;
+		private static final byte[] VOICE_KEY_DOMAIN =
+				"org.pulse.mesh/VOICE_AEAD_V1".getBytes(StandardCharsets.UTF_8);
+		private static final SecureRandom RANDOM = new SecureRandom();
+
+		private VoiceCrypto() {
+		}
+
+		public static byte[] deriveSessionVoiceKey(byte[] linkSessionKey, byte[] groupIdBytes) {
+			if (linkSessionKey == null || linkSessionKey.length < 16) {
+				throw new IllegalArgumentException("Invalid linkSessionKey");
+			}
+			if (groupIdBytes == null || groupIdBytes.length != 32) {
+				throw new IllegalArgumentException("Invalid groupIdBytes");
+			}
+			try {
+				MessageDigest md = MessageDigest.getInstance("SHA-256");
+				md.update(VOICE_KEY_DOMAIN);
+				md.update(linkSessionKey);
+				md.update(groupIdBytes);
+				return md.digest();
+			} catch (GeneralSecurityException e) {
+				throw new IllegalStateException("SHA-256 unavailable", e);
+			}
+		}
+
+		public static byte[] encryptVoicePayload(byte[] sessionKey, byte[] aad, byte[] plaintext)
+				throws GeneralSecurityException {
+			if (sessionKey == null || sessionKey.length != 32) {
+				throw new GeneralSecurityException("Invalid AES-256 voice key");
+			}
+			byte[] iv = new byte[GCM_IV_BYTES];
+			RANDOM.nextBytes(iv);
+			Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+			cipher.init(Cipher.ENCRYPT_MODE,
+					new SecretKeySpec(sessionKey, "AES"),
+					new GCMParameterSpec(GCM_TAG_BITS, iv));
+			if (aad != null && aad.length > 0) {
+				cipher.updateAAD(aad);
+			}
+			byte[] ct = cipher.doFinal(plaintext == null ? new byte[0] : plaintext);
+			byte[] out = new byte[1 + GCM_IV_BYTES + ct.length];
+			out[0] = CRYPTO_VERSION_AES_GCM;
+			System.arraycopy(iv, 0, out, 1, GCM_IV_BYTES);
+			System.arraycopy(ct, 0, out, 1 + GCM_IV_BYTES, ct.length);
+			return out;
+		}
+
+		public static byte[] decryptVoicePayload(byte[] sessionKey, byte[] aad, byte[] encrypted)
+				throws GeneralSecurityException {
+			if (sessionKey == null || sessionKey.length != 32) {
+				throw new GeneralSecurityException("Invalid AES-256 voice key");
+			}
+			if (encrypted == null || encrypted.length <= 1 + GCM_IV_BYTES + (GCM_TAG_BITS / 8)) {
+				throw new GeneralSecurityException("Truncated encrypted voice payload");
+			}
+			if (encrypted[0] != CRYPTO_VERSION_AES_GCM) {
+				throw new GeneralSecurityException("Unsupported voice crypto version: " + encrypted[0]);
+			}
+			byte[] iv = new byte[GCM_IV_BYTES];
+			System.arraycopy(encrypted, 1, iv, 0, GCM_IV_BYTES);
+			int ctLen = encrypted.length - 1 - GCM_IV_BYTES;
+			Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+			cipher.init(Cipher.DECRYPT_MODE,
+					new SecretKeySpec(sessionKey, "AES"),
+					new GCMParameterSpec(GCM_TAG_BITS, iv));
+			if (aad != null && aad.length > 0) {
+				cipher.updateAAD(aad);
+			}
+			return cipher.doFinal(encrypted, 1 + GCM_IV_BYTES, ctLen);
 		}
 	}
 

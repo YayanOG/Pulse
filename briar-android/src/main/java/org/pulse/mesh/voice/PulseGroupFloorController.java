@@ -1,9 +1,8 @@
 package org.pulse.mesh.voice;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Deque;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,13 +35,24 @@ public class PulseGroupFloorController {
 		}
 	}
 
+	private static final class FloorRequest {
+		final String authorId;
+		final long requestTimestampMs;
+
+		FloorRequest(String authorId, long requestTimestampMs) {
+			this.authorId = authorId;
+			this.requestTimestampMs = requestTimestampMs;
+		}
+	}
+
 	private final String groupIdHex;
 	private final String localAuthorId;
 	private final String creatorAuthorId;
 	private final Map<String, Participant> participants = new LinkedHashMap<>();
-	private final Deque<String> floorQueue = new ArrayDeque<>();
+	private final List<FloorRequest> floorQueue = new ArrayList<>();
 	@Nullable
 	private String currentSpeakerId = null;
+	private long currentSpeakerRequestMs = 0L;
 	private long floorLeaseExpiresAtMs = 0L;
 
 	public PulseGroupFloorController(String groupIdHex, String localAuthorId, String creatorAuthorId) {
@@ -68,11 +78,19 @@ public class PulseGroupFloorController {
 		}
 	}
 
+	public static int compareFloorPriority(long tsA, String authorA,
+			long tsB, String authorB) {
+		int c = Long.compare(tsA, tsB);
+		if (c != 0) return c;
+		return authorA.compareTo(authorB);
+	}
+
 	public synchronized void leave(String authorId, long nowMs) {
 		participants.remove(authorId);
-		floorQueue.remove(authorId);
+		removeFromQueueLocked(authorId);
 		if (authorId.equals(currentSpeakerId)) {
 			currentSpeakerId = null;
+			currentSpeakerRequestMs = 0L;
 			floorLeaseExpiresAtMs = 0L;
 			advanceQueueLocked(nowMs);
 		}
@@ -82,6 +100,14 @@ public class PulseGroupFloorController {
 	 * Requests the speaking floor. Returns true if immediately granted, false if queued or denied.
 	 */
 	public synchronized boolean requestFloor(String authorId, long nowMs) {
+		return requestFloor(authorId, nowMs, nowMs);
+	}
+
+	/**
+	 * Deterministic floor request with explicit request timestamp for split-brain tie-breaking:
+	 * ties are resolved identically on all nodes by comparing {@code (requestTimestampMs, authorId)}.
+	 */
+	public synchronized boolean requestFloor(String authorId, long requestTimestampMs, long nowMs) {
 		tick(nowMs);
 		Participant p = participants.get(authorId);
 		if (p == null) {
@@ -93,24 +119,37 @@ public class PulseGroupFloorController {
 		}
 		if (currentSpeakerId == null) {
 			currentSpeakerId = authorId;
-			floorLeaseExpiresAtMs = nowMs + MAX_TURN_LEASE_MS;
-			floorQueue.remove(authorId);
+			currentSpeakerRequestMs = requestTimestampMs;
+			floorLeaseExpiresAtMs = Math.max(nowMs, requestTimestampMs) + MAX_TURN_LEASE_MS;
+			removeFromQueueLocked(authorId);
 			return true;
 		}
 		if (currentSpeakerId.equals(authorId)) {
-			floorLeaseExpiresAtMs = nowMs + MAX_TURN_LEASE_MS;
+			floorLeaseExpiresAtMs = Math.max(nowMs, requestTimestampMs) + MAX_TURN_LEASE_MS;
 			return true;
 		}
-		if (!floorQueue.contains(authorId)) {
-			floorQueue.addLast(authorId);
+		// Deterministic tie-breaker to prevent split-brain when two speakers press PTT simultaneously
+		if (requestTimestampMs >= currentSpeakerRequestMs - MAX_TURN_LEASE_MS
+				&& compareFloorPriority(requestTimestampMs, authorId,
+						currentSpeakerRequestMs, currentSpeakerId) < 0) {
+			String prevSpeaker = currentSpeakerId;
+			long prevTs = currentSpeakerRequestMs;
+			removeFromQueueLocked(authorId);
+			enqueueOrderedLocked(prevSpeaker, prevTs);
+			currentSpeakerId = authorId;
+			currentSpeakerRequestMs = requestTimestampMs;
+			floorLeaseExpiresAtMs = Math.max(nowMs, requestTimestampMs) + MAX_TURN_LEASE_MS;
+			return true;
 		}
+		enqueueOrderedLocked(authorId, requestTimestampMs);
 		return false;
 	}
 
 	public synchronized void releaseFloor(String authorId, long nowMs) {
-		floorQueue.remove(authorId);
+		removeFromQueueLocked(authorId);
 		if (authorId.equals(currentSpeakerId)) {
 			currentSpeakerId = null;
+			currentSpeakerRequestMs = 0L;
 			floorLeaseExpiresAtMs = 0L;
 			advanceQueueLocked(nowMs);
 		}
@@ -119,6 +158,7 @@ public class PulseGroupFloorController {
 	public synchronized boolean adminRevokeFloor(String actorId, long nowMs) {
 		if (!isAdmin(actorId)) return false;
 		currentSpeakerId = null;
+		currentSpeakerRequestMs = 0L;
 		floorLeaseExpiresAtMs = 0L;
 		advanceQueueLocked(nowMs);
 		return true;
@@ -131,9 +171,10 @@ public class PulseGroupFloorController {
 		p.adminMuted = muted;
 		p.muted = muted;
 		if (muted) {
-			floorQueue.remove(targetId);
+			removeFromQueueLocked(targetId);
 			if (targetId.equals(currentSpeakerId)) {
 				currentSpeakerId = null;
+				currentSpeakerRequestMs = 0L;
 				floorLeaseExpiresAtMs = 0L;
 				advanceQueueLocked(nowMs);
 			}
@@ -152,6 +193,7 @@ public class PulseGroupFloorController {
 		floorQueue.clear();
 		if (currentSpeakerId != null && !currentSpeakerId.equals(actorId)) {
 			currentSpeakerId = null;
+			currentSpeakerRequestMs = 0L;
 			floorLeaseExpiresAtMs = 0L;
 		}
 		return true;
@@ -170,17 +212,44 @@ public class PulseGroupFloorController {
 	public synchronized void tick(long nowMs) {
 		if (currentSpeakerId != null && nowMs >= floorLeaseExpiresAtMs) {
 			currentSpeakerId = null;
+			currentSpeakerRequestMs = 0L;
 			floorLeaseExpiresAtMs = 0L;
 			advanceQueueLocked(nowMs);
 		}
 	}
 
+	private void enqueueOrderedLocked(String authorId, long requestTimestampMs) {
+		for (int i = 0; i < floorQueue.size(); i++) {
+			FloorRequest existing = floorQueue.get(i);
+			if (existing.authorId.equals(authorId)) {
+				if (requestTimestampMs < existing.requestTimestampMs) {
+					floorQueue.remove(i);
+					break;
+				}
+				return;
+			}
+		}
+		floorQueue.add(new FloorRequest(authorId, requestTimestampMs));
+		floorQueue.sort((a, b) -> compareFloorPriority(
+				a.requestTimestampMs, a.authorId, b.requestTimestampMs, b.authorId));
+	}
+
+	private void removeFromQueueLocked(String authorId) {
+		Iterator<FloorRequest> it = floorQueue.iterator();
+		while (it.hasNext()) {
+			if (it.next().authorId.equals(authorId)) {
+				it.remove();
+			}
+		}
+	}
+
 	private void advanceQueueLocked(long nowMs) {
 		while (!floorQueue.isEmpty()) {
-			String next = floorQueue.pollFirst();
-			Participant p = participants.get(next);
+			FloorRequest next = floorQueue.remove(0);
+			Participant p = participants.get(next.authorId);
 			if (p != null && !p.adminMuted && !p.muted) {
-				currentSpeakerId = next;
+				currentSpeakerId = next.authorId;
+				currentSpeakerRequestMs = next.requestTimestampMs;
 				floorLeaseExpiresAtMs = nowMs + MAX_TURN_LEASE_MS;
 				return;
 			}
@@ -204,7 +273,10 @@ public class PulseGroupFloorController {
 	}
 
 	public synchronized boolean isQueued(String authorId) {
-		return floorQueue.contains(authorId);
+		for (FloorRequest req : floorQueue) {
+			if (req.authorId.equals(authorId)) return true;
+		}
+		return false;
 	}
 
 	public synchronized List<Participant> getParticipants() {
