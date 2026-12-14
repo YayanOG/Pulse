@@ -54,6 +54,8 @@ public final class PulseTunnelProtocol {
 	public static final byte FRAME_MEDIA_CHUNK = 20;
 	public static final byte FRAME_VOICE_OPUS_LIVE = 21;
 	public static final byte FRAME_AUTH_PROOF = 22;
+	public static final byte FRAME_TRANSPORT_DRAIN = 23;
+	public static final byte FRAME_TRANSPORT_DRAIN_ACK = 24;
 
 	public static final String AUTH_SIGNATURE_LABEL = "org.pulse.mesh/PEER_AUTH_V1";
 	public static final String VOICE_KEY_DERIVE_LABEL = "org.pulse.mesh/VOICE_LINK_KEY_V1";

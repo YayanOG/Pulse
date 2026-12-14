@@ -1,6 +1,9 @@
 package org.pulse.mesh.community;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -22,6 +25,64 @@ import javax.annotation.Nullable;
 public class CommunityCacheStore {
 
 	private static final long GB_BYTES = 1024L * 1024L * 1024L;
+	private static final int RECORD_MAGIC = 0x50434332; // "PCC2"
+	public static final long DEFAULT_TTL_MS = 10 * 60 * 1000L;
+
+	public static final class CacheRecord {
+		public final int statusCode;
+		public final String contentType;
+		public final String contentEncoding;
+		public final long expiresAtMs;
+		public final byte[] body;
+
+		public CacheRecord(int statusCode, @Nullable String contentType,
+				@Nullable String contentEncoding, long expiresAtMs, byte[] body) {
+			this.statusCode = statusCode;
+			this.contentType = (contentType == null || contentType.isEmpty())
+					? "application/octet-stream" : contentType;
+			this.contentEncoding = contentEncoding == null ? "" : contentEncoding;
+			this.expiresAtMs = expiresAtMs;
+			this.body = body;
+		}
+
+		public boolean isExpired(long nowMs) {
+			return expiresAtMs > 0L && nowMs > expiresAtMs;
+		}
+
+		public byte[] encode() throws IOException {
+			ByteArrayOutputStream bos = new ByteArrayOutputStream(64 + body.length);
+			DataOutputStream dos = new DataOutputStream(bos);
+			dos.writeInt(RECORD_MAGIC);
+			dos.writeInt(statusCode);
+			dos.writeUTF(contentType);
+			dos.writeUTF(contentEncoding);
+			dos.writeLong(expiresAtMs);
+			dos.writeInt(body.length);
+			dos.write(body);
+			dos.flush();
+			return bos.toByteArray();
+		}
+
+		@Nullable
+		public static CacheRecord decode(@Nullable byte[] raw) {
+			if (raw == null || raw.length < 20) return null;
+			try (DataInputStream dis = new DataInputStream(new ByteArrayInputStream(raw))) {
+				int magic = dis.readInt();
+				if (magic != RECORD_MAGIC) return null;
+				int status = dis.readInt();
+				String ct = dis.readUTF();
+				String ce = dis.readUTF();
+				long exp = dis.readLong();
+				int bodyLen = dis.readInt();
+				if (bodyLen < 0 || bodyLen > 16 * 1024 * 1024) return null;
+				byte[] body = new byte[bodyLen];
+				dis.readFully(body);
+				return new CacheRecord(status, ct, ce, exp, body);
+			} catch (IOException e) {
+				return null;
+			}
+		}
+	}
 
 	private final File cacheDir;
 	private final Object lock = new Object();
@@ -103,6 +164,40 @@ public class CommunityCacheStore {
 
 	@Nullable
 	public byte[] get(String cacheKey) {
+		CacheRecord rec = getRecord(cacheKey);
+		return rec != null ? rec.body : null;
+	}
+
+	@Nullable
+	public CacheRecord getRecord(String cacheKey) {
+		byte[] raw = readRawFile(cacheKey);
+		if (raw == null) return null;
+		CacheRecord rec = CacheRecord.decode(raw);
+		if (rec == null || rec.isExpired(System.currentTimeMillis())) {
+			evictKey(cacheKey);
+			return null;
+		}
+		hitCount.incrementAndGet();
+		bytesServedLocally.addAndGet(rec.body.length);
+		return rec;
+	}
+
+	@Nullable
+	public byte[] getEncodedRecord(String cacheKey) {
+		byte[] raw = readRawFile(cacheKey);
+		if (raw == null) return null;
+		CacheRecord rec = CacheRecord.decode(raw);
+		if (rec == null || rec.isExpired(System.currentTimeMillis())) {
+			evictKey(cacheKey);
+			return null;
+		}
+		hitCount.incrementAndGet();
+		bytesServedLocally.addAndGet(rec.body.length);
+		return raw;
+	}
+
+	@Nullable
+	private byte[] readRawFile(String cacheKey) {
 		String fileKey = hashKey(cacheKey) + ".chunk";
 		File target;
 		synchronized (lock) {
@@ -123,22 +218,46 @@ public class CommunityCacheStore {
 			while ((n = fis.read(buf)) != -1) {
 				bos.write(buf, 0, n);
 			}
-			byte[] data = bos.toByteArray();
-			hitCount.incrementAndGet();
-			bytesServedLocally.addAndGet(data.length);
-			return data;
+			return bos.toByteArray();
 		} catch (IOException e) {
 			return null;
 		}
 	}
 
+	private void evictKey(String cacheKey) {
+		String fileKey = hashKey(cacheKey) + ".chunk";
+		synchronized (lock) {
+			CacheEntry entry = entries.remove(fileKey);
+			if (entry != null) {
+				usedBytes = Math.max(0L, usedBytes - entry.length);
+				if (entry.file.exists()) {
+					entry.file.delete();
+				}
+			}
+		}
+	}
+
 	public void put(String cacheKey, byte[] data) {
+		put(cacheKey, 200, "application/octet-stream", "", DEFAULT_TTL_MS, data);
+	}
+
+	public void put(String cacheKey, int statusCode, @Nullable String contentType,
+			@Nullable String contentEncoding, long ttlMs, byte[] data) {
 		if (data == null || data.length == 0) return;
 		if (data.length > 16 * 1024 * 1024) return; // cap single chunk at 16 MB
+		long effectiveTtl = ttlMs > 0L ? ttlMs : DEFAULT_TTL_MS;
+		long expiresAtMs = System.currentTimeMillis() + effectiveTtl;
+		CacheRecord record = new CacheRecord(statusCode, contentType, contentEncoding, expiresAtMs, data);
+		byte[] encoded;
+		try {
+			encoded = record.encode();
+		} catch (IOException e) {
+			return;
+		}
 		String fileKey = hashKey(cacheKey) + ".chunk";
 		File target = new File(cacheDir, fileKey);
 		try (FileOutputStream fos = new FileOutputStream(target)) {
-			fos.write(data);
+			fos.write(encoded);
 		} catch (IOException e) {
 			return;
 		}
@@ -147,8 +266,8 @@ public class CommunityCacheStore {
 			if (prev != null) {
 				usedBytes -= prev.length;
 			}
-			entries.put(fileKey, new CacheEntry(target, data.length));
-			usedBytes += data.length;
+			entries.put(fileKey, new CacheEntry(target, encoded.length));
+			usedBytes += encoded.length;
 			evictIfNeeded();
 		}
 	}

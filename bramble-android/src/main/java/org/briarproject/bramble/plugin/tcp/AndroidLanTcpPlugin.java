@@ -103,13 +103,11 @@ class AndroidLanTcpPlugin extends LanTcpPlugin {
 		if (used.getAndSet(true)) throw new IllegalStateException();
 		initialisePortProperty();
 		Settings settings = callback.getSettings();
-		// disable plugin, if conditions for enabling are not met
-		if (!isNetworkAccessible()) {
-			settings.putBoolean(PREF_PLUGIN_ENABLE, false);
-			callback.mergeSettings(settings);
-		}
-		state.setStarted(settings.getBoolean(PREF_PLUGIN_ENABLE,
-				DEFAULT_PREF_PLUGIN_ENABLE));
+		boolean enabled = settings.getBoolean(PREF_PLUGIN_ENABLE,
+				DEFAULT_PREF_PLUGIN_ENABLE);
+		// Keep runtime state disabled until local network permission is granted,
+		// without overwriting PREF_PLUGIN_ENABLE in persistent settings.
+		state.setStarted(enabled && isNetworkAccessible());
 		updateConnectionStatus();
 	}
 

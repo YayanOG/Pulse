@@ -40,7 +40,7 @@ public class PulseVideoEngine {
 	public boolean isSingleBluetoothOnlyMode() {
 		List<PulsePeerNode> gateways = router.getInternetGateways();
 		if (gateways.size() != 1) return false;
-		return gateways.get(0).getLinkType() == PulsePeerNode.LinkType.BLUETOOTH;
+		return gateways.get(0).getLinkType().isBluetooth();
 	}
 
 	@Nullable

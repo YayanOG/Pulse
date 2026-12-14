@@ -82,6 +82,29 @@ public class PulsePeerNode implements Closeable {
 			return true;
 		}
 
+		default boolean canPeerRelay(PulsePeerNode peer) {
+			return canRelayNow();
+		}
+
+		default int getMaxRelayStreamsPerPeer() {
+			return 10;
+		}
+
+		@Nullable
+		default TokenBucketRateLimiter getPeerRateLimiter(String peerId) {
+			return null;
+		}
+
+		default void recordPeerRelayedBytes(String peerId, long bytes) {
+			recordRelayedBytes(bytes);
+		}
+
+		default void onPeerRelaySessionOpened(String peerId) {
+		}
+
+		default void onPeerRelaySessionClosed(String peerId, int remainingStreams) {
+		}
+
 		default void onVoiceSignalFrame(PulsePeerNode peer, int streamId, byte[] payload) {
 		}
 
@@ -146,11 +169,15 @@ public class PulsePeerNode implements Closeable {
 			},
 			new ThreadPoolExecutor.AbortPolicy());
 
-	// Priority writer queues (control/voice preempt bulk tunnel data)
+	// Priority writer queues (control preempts voice; voice preempts bulk tunnel data)
 	private final ReentrantLock writerLock = new ReentrantLock();
 	private final Condition writerHasWork = writerLock.newCondition();
+	private final BlockingQueue<byte[]> controlQueue = new LinkedBlockingQueue<>(1024);
 	private final BlockingQueue<byte[]> highPriorityQueue = new LinkedBlockingQueue<>(512);
 	private final BlockingQueue<byte[]> bulkQueue = new LinkedBlockingQueue<>(512);
+	private final AtomicBoolean drainingTransport = new AtomicBoolean(false);
+	@Nullable
+	private volatile CompletableFuture<Boolean> drainAckFuture = null;
 
 	// Outgoing tunnel channels (client side)
 	private final Map<Integer, TunnelSocket> clientTunnels = new ConcurrentHashMap<>();
@@ -228,7 +255,7 @@ public class PulsePeerNode implements Closeable {
 		final BufferedInputStream currentIn = this.in;
 		Thread reader = new Thread(() -> {
 			try {
-				while (!closed.get() && gen == readerGeneration.get()) {
+				while (!closed.get()) {
 					Frame frame = readFrame(currentIn);
 					handleFrame(frame);
 				}
@@ -253,15 +280,15 @@ public class PulsePeerNode implements Closeable {
 					if (packet == null) continue;
 					synchronized (outputStreamLock) {
 						if (gen != writerGeneration.get()) {
-							// Transport upgraded while waiting; re-enqueue or write on new stream
 							gen = writerGeneration.get();
 						}
 						BufferedOutputStream currentOut = out;
 						currentOut.write(packet);
 						// Batch consecutive queued packets before flushing to minimize BT radio wakeups
 						int batched = 0;
-						while (batched < 8 && !closed.get()) {
-							byte[] next = highPriorityQueue.poll();
+						while (batched < 8 && !closed.get() && !drainingTransport.get()) {
+							byte[] next = controlQueue.poll();
+							if (next == null) next = highPriorityQueue.poll();
 							if (next == null) next = bulkQueue.poll();
 							if (next == null) break;
 							currentOut.write(next);
@@ -270,7 +297,7 @@ public class PulsePeerNode implements Closeable {
 						currentOut.flush();
 					}
 				} catch (IOException e) {
-					if (gen == writerGeneration.get()) {
+					if (gen == writerGeneration.get() && !drainingTransport.get()) {
 						close();
 						break;
 					}
@@ -286,19 +313,27 @@ public class PulsePeerNode implements Closeable {
 
 	@Nullable
 	private byte[] pollNextOutgoingPacket() throws InterruptedException {
-		byte[] p = highPriorityQueue.poll();
-		if (p != null) return p;
-		p = bulkQueue.poll();
-		if (p != null) return p;
+		if (!drainingTransport.get()) {
+			byte[] p = controlQueue.poll();
+			if (p != null) return p;
+			p = highPriorityQueue.poll();
+			if (p != null) return p;
+			p = bulkQueue.poll();
+			if (p != null) return p;
+		}
 
 		writerLock.lock();
 		try {
 			while (!closed.get()) {
-				p = highPriorityQueue.poll();
-				if (p != null) return p;
-				p = bulkQueue.poll();
-				if (p != null) return p;
-				writerHasWork.await(500, TimeUnit.MILLISECONDS);
+				if (!drainingTransport.get()) {
+					byte[] p = controlQueue.poll();
+					if (p != null) return p;
+					p = highPriorityQueue.poll();
+					if (p != null) return p;
+					p = bulkQueue.poll();
+					if (p != null) return p;
+				}
+				writerHasWork.await(200, TimeUnit.MILLISECONDS);
 			}
 			return null;
 		} finally {
@@ -310,18 +345,54 @@ public class PulsePeerNode implements Closeable {
 			OutputStream newOut, Closeable newCloseable) {
 		if (closed.get()) return;
 		Closeable old = this.transportCloseable;
-		// Advance reader & writer generations BEFORE closing old socket so neither loop kills the upgraded peer
-		readerGeneration.incrementAndGet();
-		writerGeneration.incrementAndGet();
-		synchronized (outputStreamLock) {
-			this.linkType = newLinkType;
-			this.in = wrapInput(newIn);
-			this.out = wrapOutput(newOut);
-			this.transportCloseable = newCloseable;
+		CompletableFuture<Boolean> ackFut = new CompletableFuture<>();
+		drainAckFuture = ackFut;
+		drainingTransport.set(true);
+		boolean drainAcked = false;
+		try {
+			synchronized (outputStreamLock) {
+				try {
+					this.out.flush();
+					writeFrame(this.out, FRAME_TRANSPORT_DRAIN, 0, new byte[0], true);
+				} catch (IOException ignored) {
+					ackFut.complete(false);
+				}
+			}
+			try {
+				Boolean ok = ackFut.get(400, TimeUnit.MILLISECONDS);
+				drainAcked = Boolean.TRUE.equals(ok);
+			} catch (Exception ignored) {
+			}
+
+			// Advance reader & writer generations BEFORE closing old socket so neither loop kills the upgraded peer
+			readerGeneration.incrementAndGet();
+			writerGeneration.incrementAndGet();
+			synchronized (outputStreamLock) {
+				this.linkType = newLinkType;
+				this.in = wrapInput(newIn);
+				this.out = wrapOutput(newOut);
+				this.transportCloseable = newCloseable;
+			}
+			applyInitialLinkTelemetry(newLinkType);
+			startReaderLoop();
+		} finally {
+			drainAckFuture = null;
+			drainingTransport.set(false);
+			writerLock.lock();
+			try {
+				writerHasWork.signalAll();
+			} finally {
+				writerLock.unlock();
+			}
 		}
-		applyInitialLinkTelemetry(newLinkType);
 		if (old != null && old != newCloseable) {
+			long closeDelayMs = drainAcked ? 500L : 1_000L;
 			Thread closer = new Thread(() -> {
+				try {
+					Thread.sleep(closeDelayMs);
+				} catch (InterruptedException ignored) {
+					Thread.currentThread().interrupt();
+				}
 				try {
 					old.close();
 				} catch (IOException ignored) {
@@ -330,7 +401,6 @@ public class PulsePeerNode implements Closeable {
 			closer.setDaemon(true);
 			closer.start();
 		}
-		startReaderLoop();
 	}
 
 	private void handleFrame(Frame frame) {
@@ -454,6 +524,22 @@ public class PulsePeerNode implements Closeable {
 			case FRAME_MEDIA_CHUNK:
 				relayPolicy.onMediaChunkFrame(this, frame.streamId, frame.payload);
 				break;
+
+			case FRAME_TRANSPORT_DRAIN:
+				synchronized (outputStreamLock) {
+					try {
+						writeFrame(this.out, FRAME_TRANSPORT_DRAIN_ACK, frame.streamId, frame.payload, true);
+					} catch (IOException ignored) {
+					}
+				}
+				break;
+
+			case FRAME_TRANSPORT_DRAIN_ACK:
+				CompletableFuture<Boolean> ack = drainAckFuture;
+				if (ack != null) {
+					ack.complete(true);
+				}
+				break;
 		}
 	}
 
@@ -518,8 +604,13 @@ public class PulsePeerNode implements Closeable {
 						return;
 					}
 
-					if (!relayPolicy.canRelayNow()) {
-						sendConnectResult(streamId, false, "Relay policy disabled or daily quota reached");
+					if (!relayPolicy.canPeerRelay(this)) {
+						sendConnectResult(streamId, false, "Relay policy denied or daily quota reached");
+						return;
+					}
+					int maxStreams = Math.max(1, relayPolicy.getMaxRelayStreamsPerPeer());
+					if (relaySessions.size() >= maxStreams) {
+						sendConnectResult(streamId, false, "Max concurrent streams per peer reached");
 						return;
 					}
 
@@ -528,20 +619,29 @@ public class PulsePeerNode implements Closeable {
 					socket.setTcpNoDelay(true);
 
 					session = new RelaySession(streamId, socket);
+					if (relaySessions.size() >= maxStreams) {
+						socket.close();
+						sendConnectResult(streamId, false, "Max concurrent streams per peer reached");
+						return;
+					}
 					relaySessions.put(streamId, session);
+					relayPolicy.onPeerRelaySessionOpened(peerId);
 					session.startWriter();
 					sendConnectResult(streamId, true, "OK");
 					connectSent = true;
 
+					int chunkCap = linkType == LinkType.BLUETOOTH_BLE ? 8_192 : 32_768;
 					InputStream sockIn = new BufferedInputStream(socket.getInputStream(), 32_768);
-					byte[] readBuf = new byte[32_768];
+					byte[] readBuf = new byte[chunkCap];
 					while (!closed.get() && !socket.isClosed() && !session.isClosed()) {
 						int n = sockIn.read(readBuf);
 						if (n == -1) break;
-						if (!relayPolicy.canRelayNow()) break;
+						if (!relayPolicy.canPeerRelay(this)) break;
+						TokenBucketRateLimiter peerLimiter = relayPolicy.getPeerRateLimiter(peerId);
+						if (peerLimiter != null) peerLimiter.acquire(n);
 						TokenBucketRateLimiter limiter = relayPolicy.getRateLimiter();
 						if (limiter != null) limiter.acquire(n);
-						relayPolicy.recordRelayedBytes(n);
+						relayPolicy.recordPeerRelayedBytes(peerId, n);
 						byte[] chunk = new byte[n];
 						System.arraycopy(readBuf, 0, chunk, 0, n);
 						session.awaitSendCredit(n);
@@ -572,9 +672,9 @@ public class PulsePeerNode implements Closeable {
 					return;
 				}
 				String key = new String(payload, StandardCharsets.UTF_8);
-				byte[] hit = cache.get(key);
+				byte[] hit = cache.getEncodedRecord(key);
 				if (hit != null && hit.length <= MAX_PAYLOAD_BYTES) {
-					relayPolicy.recordRelayedBytes(hit.length);
+					relayPolicy.recordPeerRelayedBytes(peerId, hit.length);
 					sendFrameSafe(FRAME_CACHE_DATA, streamId, hit);
 				} else {
 					sendFrameSafe(FRAME_CACHE_DATA, streamId, new byte[0]);
@@ -597,6 +697,7 @@ public class PulsePeerNode implements Closeable {
 		RelaySession s = relaySessions.remove(streamId);
 		if (s != null) {
 			s.close();
+			relayPolicy.onPeerRelaySessionClosed(peerId, relaySessions.size());
 		}
 	}
 
@@ -686,8 +787,14 @@ public class PulsePeerNode implements Closeable {
 		if (closed.get()) throw new IOException("Peer closed");
 		startWriterLoopIfNeeded();
 		byte[] packet = encodeFrameBytes(type, streamId, payload);
-		boolean high = isHighPriorityFrame(type);
-		BlockingQueue<byte[]> targetQueue = high ? highPriorityQueue : bulkQueue;
+		BlockingQueue<byte[]> targetQueue;
+		if (isControlFrame(type)) {
+			targetQueue = controlQueue;
+		} else if (isHighPriorityFrame(type)) {
+			targetQueue = highPriorityQueue;
+		} else {
+			targetQueue = bulkQueue;
+		}
 		long timeoutMs = (type == FRAME_VOICE_OPUS || type == FRAME_VOICE_OPUS_LIVE)
 				? 50L : 10_000L;
 		try {
@@ -706,11 +813,33 @@ public class PulsePeerNode implements Closeable {
 		}
 	}
 
+	static boolean isControlFrame(byte type) {
+		return type == FRAME_PING
+				|| type == FRAME_PONG
+				|| type == FRAME_WINDOW_UPDATE
+				|| type == FRAME_TUNNEL_CLOSE
+				|| type == FRAME_TRANSPORT_DRAIN
+				|| type == FRAME_TRANSPORT_DRAIN_ACK
+				|| type == FRAME_HELLO
+				|| type == FRAME_HELLO_ACK
+				|| type == FRAME_TUNNEL_CONNECT
+				|| type == FRAME_TUNNEL_CONNECTED;
+	}
+
 	private static boolean isHighPriorityFrame(byte type) {
-		return type != FRAME_TUNNEL_DATA
+		return !isControlFrame(type)
+				&& type != FRAME_TUNNEL_DATA
 				&& type != FRAME_TUNNEL_DATA_COMPRESSED
 				&& type != FRAME_MEDIA_CHUNK
 				&& type != FRAME_DTN_BUNDLE;
+	}
+
+	int getControlQueueSize() {
+		return controlQueue.size();
+	}
+
+	int getHighPriorityQueueSize() {
+		return highPriorityQueue.size();
 	}
 
 	public boolean sendFrameSafe(byte type, int streamId, byte[] payload) {
@@ -1091,8 +1220,9 @@ public class PulsePeerNode implements Closeable {
 					}
 					int pos = off;
 					int remaining = len;
+					int maxSlice = linkType == LinkType.BLUETOOTH_BLE ? 8_192 : 32_768;
 					while (remaining > 0) {
-						int slice = Math.min(remaining, 32_768);
+						int slice = Math.min(remaining, maxSlice);
 						awaitClientSendCredit(slice);
 						byte[] buf = new byte[slice];
 						System.arraycopy(b, pos, buf, 0, slice);
@@ -1152,6 +1282,7 @@ public class PulsePeerNode implements Closeable {
 		@Override
 		public void shutdownOutput() {
 			outputShutdown.set(true);
+			close();
 		}
 
 		@Override

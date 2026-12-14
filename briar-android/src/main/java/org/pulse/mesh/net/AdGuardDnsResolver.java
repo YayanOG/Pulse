@@ -16,6 +16,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -25,7 +26,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.annotation.Nullable;
 import javax.inject.Inject;
@@ -54,6 +54,7 @@ public class AdGuardDnsResolver implements Dns {
 
 	private static final String TAG = "PulseDNS";
 	public static final String PREF_ADGUARD_DNS_ENABLED = "pref_key_adguard_dns";
+	public static final String PREF_ADGUARD_FAIL_CLOSED = "pref_key_adguard_fail_closed";
 	public static final String DOH_ENDPOINT = "https://dns.adguard-dns.com/dns-query";
 	private static final String DOH_HOST = "dns.adguard-dns.com";
 	private static final MediaType DNS_MESSAGE_MEDIA_TYPE =
@@ -124,7 +125,9 @@ public class AdGuardDnsResolver implements Dns {
 	@Nullable
 	private final SharedPreferences prefs;
 	private final AtomicBoolean enabled = new AtomicBoolean(true);
-	private final AtomicInteger txIdSeq = new AtomicInteger(1000);
+	private final AtomicBoolean failClosed = new AtomicBoolean(true);
+	private final AtomicBoolean degradedFallbackActive = new AtomicBoolean(false);
+	private final SecureRandom secureRandom = new SecureRandom();
 	private final OkHttpClient dohHttpClient;
 	private final Object cacheLock = new Object();
 	private final Map<String, CacheEntry> dnsCache =
@@ -141,6 +144,7 @@ public class AdGuardDnsResolver implements Dns {
 	public AdGuardDnsResolver(Application app) {
 		this.prefs = PreferenceManager.getDefaultSharedPreferences(app);
 		this.enabled.set(prefs.getBoolean(PREF_ADGUARD_DNS_ENABLED, true));
+		this.failClosed.set(prefs.getBoolean(PREF_ADGUARD_FAIL_CLOSED, true));
 		this.dohHttpClient = buildBootstrapDohClient();
 	}
 
@@ -148,6 +152,7 @@ public class AdGuardDnsResolver implements Dns {
 	public AdGuardDnsResolver(boolean initialEnabled) {
 		this.prefs = null;
 		this.enabled.set(initialEnabled);
+		this.failClosed.set(true);
 		this.dohHttpClient = buildBootstrapDohClient();
 	}
 
@@ -183,6 +188,21 @@ public class AdGuardDnsResolver implements Dns {
 
 	public boolean isEnabled() {
 		return enabled.get();
+	}
+
+	public boolean isFailClosed() {
+		return failClosed.get();
+	}
+
+	public void setFailClosed(boolean strict) {
+		failClosed.set(strict);
+		if (prefs != null) {
+			prefs.edit().putBoolean(PREF_ADGUARD_FAIL_CLOSED, strict).apply();
+		}
+	}
+
+	public boolean isDegradedFallbackActive() {
+		return degradedFallbackActive.get();
 	}
 
 	public void setEnabled(boolean enable) {
@@ -291,6 +311,7 @@ public class AdGuardDnsResolver implements Dns {
 				}
 			}
 			if (!combined.isEmpty()) {
+				degradedFallbackActive.set(false);
 				List<InetAddress> immutable = Collections.unmodifiableList(combined);
 				long ttlMs = Math.max(60_000L, Math.min(1_800_000L, replyA.ttlSeconds * 1000L));
 				synchronized (cacheLock) {
@@ -301,7 +322,13 @@ public class AdGuardDnsResolver implements Dns {
 			}
 		}
 
-		// Last-resort system DNS only if both AdGuard DoH and AdGuard UDP/TCP were unreachable
+		if (failClosed.get()) {
+			degradedFallbackActive.set(true);
+			throw new UnknownHostException("AdGuard DNS unreachable (fail-closed): " + cleanHost);
+		}
+		// Configurable degraded fallback only when fail-closed is explicitly disabled
+		degradedFallbackActive.set(true);
+		Log.w(TAG, "AdGuard DNS unreachable; falling back to system DNS for " + cleanHost);
 		return Dns.SYSTEM.lookup(cleanHost);
 	}
 
@@ -328,7 +355,7 @@ public class AdGuardDnsResolver implements Dns {
 			ResponseBody body = resp.body();
 			if (body == null) throw new IOException("Empty DoH body");
 			byte[] raw = body.bytes();
-			return parseDnsResponsePacket(raw, host);
+			return parseDnsResponsePacket(raw, 0, host);
 		}
 	}
 
@@ -337,15 +364,17 @@ public class AdGuardDnsResolver implements Dns {
 		Collections.addAll(servers, ADGUARD_IPV4);
 		Collections.addAll(servers, ADGUARD_IPV6);
 
+		long deadlineMs = System.currentTimeMillis() + 4_500L;
 		IOException lastErr = null;
 		for (String serverIp : servers) {
-			int txId = txIdSeq.incrementAndGet() & 0xFFFF;
+			if (System.currentTimeMillis() >= deadlineMs) break;
+			int txId = secureRandom.nextInt(0x10000);
 			byte[] query = buildDnsQueryPacket(txId, host, qtype);
 			try {
 				InetAddress srvAddr = InetAddress.getByName(serverIp);
-				ParsedDnsReply udpReply = sendUdpDns(srvAddr, query, host);
+				ParsedDnsReply udpReply = sendUdpDns(srvAddr, query, txId, host);
 				if (udpReply.truncated) {
-					return sendTcpDns(srvAddr, query, host);
+					return sendTcpDns(srvAddr, query, txId, host);
 				}
 				return udpReply;
 			} catch (IOException e) {
@@ -356,22 +385,23 @@ public class AdGuardDnsResolver implements Dns {
 		throw new IOException("All AdGuard DNS servers unreachable");
 	}
 
-	private static ParsedDnsReply sendUdpDns(InetAddress server, byte[] query, String host)
-			throws IOException {
+	private static ParsedDnsReply sendUdpDns(InetAddress server, byte[] query,
+			int expectedTxId, String host) throws IOException {
 		try (DatagramSocket sock = new DatagramSocket()) {
-			sock.setSoTimeout(2_500);
-			DatagramPacket out = new DatagramPacket(query, query.length, server, 53);
+			sock.setSoTimeout(1_800);
+			sock.connect(server, 53);
+			DatagramPacket out = new DatagramPacket(query, query.length);
 			sock.send(out);
 			byte[] buf = new byte[1500];
 			DatagramPacket in = new DatagramPacket(buf, buf.length);
 			sock.receive(in);
 			byte[] resp = Arrays.copyOf(in.getData(), in.getLength());
-			return parseDnsResponsePacket(resp, host);
+			return parseDnsResponsePacket(resp, expectedTxId, host);
 		}
 	}
 
-	private static ParsedDnsReply sendTcpDns(InetAddress server, byte[] query, String host)
-			throws IOException {
+	private static ParsedDnsReply sendTcpDns(InetAddress server, byte[] query,
+			int expectedTxId, String host) throws IOException {
 		try (Socket sock = new Socket()) {
 			sock.connect(new InetSocketAddress(server, 53), 3_000);
 			sock.setSoTimeout(3_000);
@@ -383,7 +413,7 @@ public class AdGuardDnsResolver implements Dns {
 			int len = dis.readUnsignedShort();
 			byte[] resp = new byte[len];
 			dis.readFully(resp);
-			return parseDnsResponsePacket(resp, host);
+			return parseDnsResponsePacket(resp, expectedTxId, host);
 		}
 	}
 
@@ -414,18 +444,43 @@ public class AdGuardDnsResolver implements Dns {
 
 	public static ParsedDnsReply parseDnsResponsePacket(byte[] packet, String queryHost)
 			throws IOException {
+		return parseDnsResponsePacket(packet, -1, queryHost);
+	}
+
+	public static ParsedDnsReply parseDnsResponsePacket(byte[] packet, int expectedTxId,
+			String queryHost) throws IOException {
 		if (packet == null || packet.length < 12) {
 			throw new IOException("Truncated DNS header");
 		}
+		int respTxId = ((packet[0] & 0xFF) << 8) | (packet[1] & 0xFF);
+		if (expectedTxId >= 0 && respTxId != (expectedTxId & 0xFFFF)) {
+			throw new IOException("DNS transaction ID mismatch");
+		}
 		int flags = ((packet[2] & 0xFF) << 8) | (packet[3] & 0xFF);
+		if ((flags & 0x8000) == 0) {
+			throw new IOException("Invalid DNS packet: QR bit is 0");
+		}
 		boolean truncated = (flags & 0x0200) != 0;
 		int rcode = flags & 0x000F;
 		int qdCount = ((packet[4] & 0xFF) << 8) | (packet[5] & 0xFF);
 		int anCount = ((packet[6] & 0xFF) << 8) | (packet[7] & 0xFF);
+		if (qdCount < 1) {
+			throw new IOException("DNS response missing question section");
+		}
+
+		String expectedHost = queryHost == null ? "" : queryHost.trim().toLowerCase(Locale.US);
+		if (expectedHost.endsWith(".")) {
+			expectedHost = expectedHost.substring(0, expectedHost.length() - 1);
+		}
 
 		int offset = 12;
 		for (int q = 0; q < qdCount; q++) {
-			offset = skipDnsName(packet, offset);
+			StringBuilder qName = new StringBuilder();
+			offset = readDnsName(packet, offset, qName);
+			if (q == 0 && !expectedHost.isEmpty()
+					&& !expectedHost.equalsIgnoreCase(qName.toString())) {
+				throw new IOException("DNS question domain mismatch: " + qName);
+			}
 			offset += 4; // QTYPE + QCLASS
 			if (offset > packet.length) throw new IOException("Truncated DNS question");
 		}
@@ -467,6 +522,36 @@ public class AdGuardDnsResolver implements Dns {
 			offset += rdLen;
 		}
 		return new ParsedDnsReply(rcode, truncated, sinkholed, result, minTtl);
+	}
+
+	private static int readDnsName(byte[] pkt, int pos, StringBuilder outName) throws IOException {
+		int cur = pos;
+		int jumps = 0;
+		int endOffset = -1;
+		while (cur < pkt.length) {
+			int len = pkt[cur] & 0xFF;
+			if (len == 0) {
+				return endOffset >= 0 ? endOffset : (cur + 1);
+			}
+			if ((len & 0xC0) == 0xC0) {
+				if (cur + 1 >= pkt.length) throw new IOException("Bad DNS name pointer");
+				if (endOffset < 0) endOffset = cur + 2;
+				int ptr = ((len & 0x3F) << 8) | (pkt[cur + 1] & 0xFF);
+				if (ptr >= pkt.length) throw new IOException("DNS pointer out of bounds");
+				cur = ptr;
+				if (++jumps > 128) throw new IOException("DNS name compression loop");
+				continue;
+			}
+			if ((len & 0xC0) != 0) {
+				throw new IOException("Unsupported DNS label type");
+			}
+			if (cur + 1 + len > pkt.length) throw new IOException("Truncated DNS label");
+			if (outName.length() > 0) outName.append('.');
+			outName.append(new String(pkt, cur + 1, len, StandardCharsets.UTF_8));
+			cur += 1 + len;
+			if (++jumps > 128) throw new IOException("DNS name label limit exceeded");
+		}
+		throw new IOException("Unterminated DNS name");
 	}
 
 	private static int skipDnsName(byte[] pkt, int pos) throws IOException {

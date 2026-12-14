@@ -6,6 +6,7 @@ import org.pulse.mesh.community.CommunityServerManager;
 import org.pulse.mesh.community.PrivateNetworkFirewall;
 import org.pulse.mesh.net.AdGuardDnsResolver;
 import org.pulse.mesh.net.PulseMultipathRouter;
+import org.pulse.mesh.net.PulsePeerNode;
 import org.pulse.mesh.settings.PulsePreferences;
 
 import java.io.BufferedInputStream;
@@ -21,17 +22,18 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import javax.annotation.Nullable;
 import javax.inject.Inject;
@@ -70,7 +72,25 @@ public class PulseLocalHttpProxy implements Closeable {
 			new ThreadPoolExecutor.AbortPolicy());
 	private final AtomicBoolean running = new AtomicBoolean(false);
 	private final Object btConcurrencyLock = new Object();
-	private volatile int btActiveStreams = 0;
+	private final List<BtStreamSlot> activeBtSlots = new ArrayList<>();
+	private volatile long btIdleEvictMs = 15_000L;
+	private volatile long btSlotWaitTimeoutMs = 25_000L;
+
+	private static final class BtStreamSlot {
+		volatile long lastActivityMs;
+		@Nullable
+		final Closeable evictTarget;
+		final AtomicBoolean released = new AtomicBoolean(false);
+
+		BtStreamSlot(@Nullable Closeable evictTarget) {
+			this.evictTarget = evictTarget;
+			this.lastActivityMs = System.currentTimeMillis();
+		}
+
+		void touch() {
+			this.lastActivityMs = System.currentTimeMillis();
+		}
+	}
 
 	private volatile ServerSocket serverSocket;
 	private volatile int listeningPort = 0;
@@ -98,7 +118,10 @@ public class PulseLocalHttpProxy implements Closeable {
 		serverSocket = new ServerSocket(0, 128, InetAddress.getByName("127.0.0.1"));
 		listeningPort = serverSocket.getLocalPort();
 		running.set(true);
-		Log.i(TAG, "Pulse Local WebView Proxy listening on 127.0.0.1:" + listeningPort);
+		try {
+			Log.i(TAG, "Pulse Local WebView Proxy listening on 127.0.0.1:" + listeningPort);
+		} catch (Throwable ignored) {
+		}
 		executor.execute(this::acceptLoop);
 		return listeningPort;
 	}
@@ -193,39 +216,40 @@ public class PulseLocalHttpProxy implements Closeable {
 			return;
 		}
 
-		boolean acquiredBtSlot = false;
+		BtStreamSlot btSlot = null;
+		final AtomicReference<Socket> upstreamRef = new AtomicReference<>();
 		Socket upstream = null;
 		try {
 			boolean viaBtOnly = shouldThrottleForBluetooth();
-			try {
-				if (viaBtOnly) {
-					acquireBtStreamSlot();
-					acquiredBtSlot = true;
-				}
-				upstream = openUpstreamSocket(host, port);
-			} finally {
-				if (acquiredBtSlot) {
-					releaseBtStreamSlot();
-					acquiredBtSlot = false;
-				}
+			if (viaBtOnly) {
+				Closeable evictHandle = () -> {
+					closeQuietly(upstreamRef.get());
+					closeQuietly(client);
+				};
+				btSlot = acquireBtStreamSlot(evictHandle);
 			}
+			upstream = openUpstreamSocket(host, port);
+			upstreamRef.set(upstream);
 			upstream.setTcpNoDelay(true);
+			if (btSlot != null) {
+				btSlot.touch();
+			}
 			clientOut.write("HTTP/1.1 200 Connection Established\r\n\r\n"
 					.getBytes(StandardCharsets.ISO_8859_1));
 			clientOut.flush();
 
 			final Socket upRef = upstream;
+			final BtStreamSlot activeSlot = btSlot;
 			InputStream upIn = upRef.getInputStream();
 			OutputStream upOut = upRef.getOutputStream();
 
 			Runnable uplinkPump = () -> {
 				try {
-					pipeStream(clientIn, upOut);
-					try {
-						upRef.shutdownOutput();
-					} catch (Exception ignored) {
-					}
+					pipeStream(clientIn, upOut, activeSlot);
 				} catch (Exception ignored) {
+				} finally {
+					closeQuietly(upRef);
+					closeQuietly(client);
 				}
 			};
 			try {
@@ -235,7 +259,7 @@ public class PulseLocalHttpProxy implements Closeable {
 				fallback.setDaemon(true);
 				fallback.start();
 			}
-			pipeStream(upIn, clientOut);
+			pipeStream(upIn, clientOut, activeSlot);
 		} catch (AdGuardDnsResolver.AdGuardBlockedException dnsBlocked) {
 			writeSimpleResponse(clientOut, "403 Forbidden", "Blocked by AdGuard DNS", true);
 		} catch (IOException connectErr) {
@@ -243,8 +267,8 @@ public class PulseLocalHttpProxy implements Closeable {
 		} finally {
 			closeQuietly(upstream);
 			closeQuietly(client);
-			if (acquiredBtSlot) {
-				releaseBtStreamSlot();
+			if (btSlot != null) {
+				releaseBtStreamSlot(btSlot);
 			}
 		}
 	}
@@ -303,7 +327,7 @@ public class PulseLocalHttpProxy implements Closeable {
 			// 2. Mesh HTTP GET path (supports Keep-Alive back to WebView + disk caching)
 			if ("GET".equals(method) && hasGateways && !hasLocalNet) {
 				boolean viaBtOnly = shouldThrottleForBluetooth();
-				if (viaBtOnly) acquireBtStreamSlot();
+				BtStreamSlot btSlot = viaBtOnly ? acquireBtStreamSlot(null) : null;
 				try {
 					Map<String, String> headers = parseHeaders(headerStr);
 					PulseMultipathRouter.HttpFetchResult res = router.fetchUrl(cleanUrl, headers, true);
@@ -325,7 +349,7 @@ public class PulseLocalHttpProxy implements Closeable {
 					clientOut.flush();
 					return wantKeepAlive;
 				} finally {
-					if (viaBtOnly) releaseBtStreamSlot();
+					if (btSlot != null) releaseBtStreamSlot(btSlot);
 				}
 			}
 
@@ -355,11 +379,13 @@ public class PulseLocalHttpProxy implements Closeable {
 					copyFixedBytes(clientIn, upOut, contentLen);
 				}
 				upOut.flush();
-				try {
-					upstream.shutdownOutput();
-				} catch (Exception ignored) {
+				if (!(upstream instanceof PulsePeerNode.TunnelSocket)) {
+					try {
+						upstream.shutdownOutput();
+					} catch (Exception ignored) {
+					}
 				}
-				pipeStream(upIn, clientOut);
+				pipeStream(upIn, clientOut, null);
 				return false;
 			}
 		} catch (AdGuardDnsResolver.AdGuardBlockedException dnsBlocked) {
@@ -377,29 +403,72 @@ public class PulseLocalHttpProxy implements Closeable {
 		return snap.linkSummary == PulseMultipathRouter.ActiveLinkSummary.BLUETOOTH_ONLY;
 	}
 
-	private void acquireBtStreamSlot() throws IOException {
-		int limit = pulsePreferences.getBtMaxConcurrentStreams();
+	void setBtSlotTimeoutsForTest(long idleEvictMs, long waitTimeoutMs) {
+		this.btIdleEvictMs = Math.max(10L, idleEvictMs);
+		this.btSlotWaitTimeoutMs = Math.max(50L, waitTimeoutMs);
+	}
+
+	int getActiveBtSlotCount() {
 		synchronized (btConcurrencyLock) {
-			long deadline = System.currentTimeMillis() + 25_000L;
-			while (btActiveStreams >= limit) {
-				long rem = deadline - System.currentTimeMillis();
-				if (rem <= 0) {
-					throw new IOException("Bluetooth stream concurrency queue timeout");
-				}
-				try {
-					btConcurrencyLock.wait(Math.min(500L, rem));
-				} catch (InterruptedException e) {
-					Thread.currentThread().interrupt();
-					throw new IOException("Interrupted waiting for BT slot", e);
-				}
-			}
-			btActiveStreams++;
+			return activeBtSlots.size();
 		}
 	}
 
-	private void releaseBtStreamSlot() {
+	private BtStreamSlot acquireBtStreamSlot(@Nullable Closeable evictTarget) throws IOException {
+		int limit = pulsePreferences.getBtMaxConcurrentStreams();
+		long deadline = System.currentTimeMillis() + btSlotWaitTimeoutMs;
+		while (true) {
+			Closeable toEvict = null;
+			BtStreamSlot allocated = null;
+			synchronized (btConcurrencyLock) {
+				if (activeBtSlots.size() < limit) {
+					allocated = new BtStreamSlot(evictTarget);
+					activeBtSlots.add(allocated);
+				} else {
+					long now = System.currentTimeMillis();
+					BtStreamSlot lruIdle = null;
+					for (BtStreamSlot candidate : activeBtSlots) {
+						if (candidate.evictTarget != null
+								&& (now - candidate.lastActivityMs) >= btIdleEvictMs) {
+							if (lruIdle == null || candidate.lastActivityMs < lruIdle.lastActivityMs) {
+								lruIdle = candidate;
+							}
+						}
+					}
+					if (lruIdle != null) {
+						activeBtSlots.remove(lruIdle);
+						lruIdle.released.set(true);
+						toEvict = lruIdle.evictTarget;
+						allocated = new BtStreamSlot(evictTarget);
+						activeBtSlots.add(allocated);
+						btConcurrencyLock.notifyAll();
+					} else {
+						long rem = deadline - now;
+						if (rem <= 0) {
+							throw new IOException("Bluetooth stream concurrency queue timeout");
+						}
+						try {
+							btConcurrencyLock.wait(Math.min(250L, rem));
+						} catch (InterruptedException e) {
+							Thread.currentThread().interrupt();
+							throw new IOException("Interrupted waiting for BT slot", e);
+						}
+					}
+				}
+			}
+			if (toEvict != null) {
+				closeQuietly(toEvict);
+			}
+			if (allocated != null) {
+				return allocated;
+			}
+		}
+	}
+
+	private void releaseBtStreamSlot(@Nullable BtStreamSlot slot) {
+		if (slot == null || !slot.released.compareAndSet(false, true)) return;
 		synchronized (btConcurrencyLock) {
-			btActiveStreams = Math.max(0, btActiveStreams - 1);
+			activeBtSlots.remove(slot);
 			btConcurrencyLock.notifyAll();
 		}
 	}
@@ -410,7 +479,9 @@ public class PulseLocalHttpProxy implements Closeable {
 
 		// When phone has direct internet, NEVER bottleneck it through a slow Bluetooth peer!
 		if (!hasLocalInternet && hasGateways) {
-			return router.openMultipathTunnelSocket(host, port, 15_000);
+			Socket s = router.openMultipathTunnelSocket(host, port, 25_000);
+			s.setSoTimeout(30_000);
+			return s;
 		}
 		if (!hasLocalInternet) {
 			throw new IOException("Offline and no Pulse mesh gateways connected");
@@ -501,11 +572,13 @@ public class PulseLocalHttpProxy implements Closeable {
 		return map;
 	}
 
-	private static void pipeStream(InputStream in, OutputStream out) {
+	private static void pipeStream(InputStream in, OutputStream out,
+			@Nullable BtStreamSlot slot) {
 		byte[] buf = new byte[32_768];
 		try {
 			int n;
 			while ((n = in.read(buf)) != -1) {
+				if (slot != null) slot.touch();
 				out.write(buf, 0, n);
 				out.flush();
 			}

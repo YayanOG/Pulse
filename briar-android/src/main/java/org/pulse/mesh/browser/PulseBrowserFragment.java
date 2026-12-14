@@ -353,9 +353,20 @@ public class PulseBrowserFragment extends BaseFragment
 	public void onSaveInstanceState(@NonNull Bundle outState) {
 		super.onSaveInstanceState(outState);
 		if (webView != null) {
-			Bundle wvState = new Bundle();
-			webView.saveState(wvState);
-			outState.putBundle(STATE_WEBVIEW, wvState);
+			try {
+				Bundle wvState = new Bundle();
+				webView.saveState(wvState);
+				android.os.Parcel parcel = android.os.Parcel.obtain();
+				try {
+					parcel.writeBundle(wvState);
+					if (parcel.dataSize() < 128 * 1024) {
+						outState.putBundle(STATE_WEBVIEW, wvState);
+					}
+				} finally {
+					parcel.recycle();
+				}
+			} catch (Throwable ignored) {
+			}
 			if (currentPageUrl != null) {
 				outState.putString(STATE_URL, currentPageUrl);
 			}
@@ -387,10 +398,10 @@ public class PulseBrowserFragment extends BaseFragment
 						.build();
 				ProxyController.getInstance().setProxyOverride(
 						proxyConfig,
-						bgExecutor,
+						Runnable::run,
 						() -> Log.i(LOG_TAG, "WebView ProxyController bound to 127.0.0.1:" + port));
 			}
-		} catch (Exception e) {
+		} catch (Throwable e) {
 			Log.w(LOG_TAG, "Failed to bind WebView ProxyController: " + e.getMessage());
 		}
 	}
@@ -1023,20 +1034,57 @@ public class PulseBrowserFragment extends BaseFragment
 		});
 	}
 
+	public static boolean isSafeHttpUrl(@Nullable String url) {
+		if (url == null) return false;
+		String trimmed = url.trim();
+		String lower = trimmed.toLowerCase(java.util.Locale.US);
+		return lower.startsWith("http://") || lower.startsWith("https://");
+	}
+
+	private static String escapeHtmlText(String s) {
+		return s.replace("&", "&amp;")
+				.replace("<", "&lt;")
+				.replace(">", "&gt;")
+				.replace("\"", "&quot;")
+				.replace("'", "&#39;");
+	}
+
 	private void loadWelcomeHomePage() {
+		if (webView == null) return;
+		boolean hasRoute = communityServerManager.hasSystemInternetUplink()
+				|| !router.getInternetGateways().isEmpty();
+		String statusColor = hasRoute ? "#84CC16" : "#94A3B8";
+		String statusLabel = hasRoute
+				? getString(R.string.pulse_browser_home_connected)
+				: getString(R.string.pulse_browser_home_offline);
+		StringBuilder links = new StringBuilder();
+		for (PulseBookmarkManager.BookmarkItem item : bookmarkManager.getBookmarks()) {
+			if (!isSafeHttpUrl(item.url)) continue;
+			String rawTitle = item.title != null && !item.title.isEmpty() ? item.title : item.url;
+			String safeTitle = escapeHtmlText(rawTitle);
+			String safeUrl = escapeHtmlText(item.url.trim());
+			links.append("<a class='bm' href='").append(safeUrl).append("'>")
+					.append(safeTitle).append("</a>");
+		}
+		if (links.length() == 0) {
+			links.append("<span class='hint'>")
+					.append(getString(R.string.pulse_browser_home_hint))
+					.append("</span>");
+		}
 		String html = "<!DOCTYPE html><html><head><meta charset='utf-8'>"
 				+ "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-				+ "<style>body{font-family:sans-serif;background:#08111A;color:#E6F1F5;"
-				+ "padding:20px;margin:0;} h2{color:#00E5A3;margin-top:0;}"
-				+ ".card{background:#101E2B;border:1px solid #18364A;border-radius:12px;"
-				+ "padding:14px;margin-bottom:12px;} b{color:#00B4D8;}</style></head><body>"
-				+ "<h2>Pulse Red / Navegador Blindado v1.1.1</h2>"
-				+ "<div class='card'><b>Turbo Bluetooth Classic EDR + Multiplexado:</b> "
-				+ "Prioriza RFCOMM EDR con compresión Deflate, HTTP Keep-Alive, ventanas de flujo y caché local en disco.</div>"
-				+ "<div class='card'><b>Favoritos y Copias Offline (☆):</b> "
-				+ "Guarda tus páginas favoritas sin consumo en segundo plano y consérvalas offline cuando no tengas cobertura.</div>"
-				+ "<div class='card'><b>Escudo 3 Capas + AdGuard DNS (DoH):</b> "
-				+ "AdGuard DNS + 10,700+ dominios locales + filtrado cosmético CSS/JS y video adaptativo sin cortes al girar.</div>"
+				+ "<style>body{font-family:sans-serif;background:#0B1120;color:#E2E8F0;"
+				+ "padding:28px 20px;margin:0;text-align:center;}"
+				+ ".title{font-size:24px;font-weight:700;color:#FFFFFF;margin:12px 0 6px;}"
+				+ ".pill{display:inline-block;padding:5px 12px;border-radius:999px;"
+				+ "background:#1E293B;font-size:12px;font-weight:600;color:" + statusColor + ";}"
+				+ ".quick{margin-top:24px;display:flex;flex-wrap:wrap;gap:8px;justify-content:center;}"
+				+ ".bm{background:#1E293B;color:#E2E8F0;text-decoration:none;padding:9px 14px;"
+				+ "border-radius:10px;border:1px solid #334155;font-size:13px;}"
+				+ ".hint{color:#94A3B8;font-size:13px;}</style></head><body>"
+				+ "<div class='title'>Pulse</div>"
+				+ "<div class='pill'>" + statusLabel + "</div>"
+				+ "<div class='quick'>" + links + "</div>"
 				+ "</body></html>";
 		webView.loadDataWithBaseURL("about:blank", html, "text/html", "utf-8", null);
 	}
@@ -1064,6 +1112,17 @@ public class PulseBrowserFragment extends BaseFragment
 		shieldEngine.addListener(this);
 		updateShieldBadge();
 		refreshQuickFavoritesBar();
+		updateWebViewNetworkAvailability();
+	}
+
+	private void updateWebViewNetworkAvailability() {
+		if (webView == null) return;
+		try {
+			boolean available = communityServerManager.hasSystemInternetUplink()
+					|| !router.getInternetGateways().isEmpty();
+			webView.setNetworkAvailable(available);
+		} catch (Throwable ignored) {
+		}
 	}
 
 	@Override
@@ -1085,7 +1144,17 @@ public class PulseBrowserFragment extends BaseFragment
 		}
 		super.onDestroyView();
 		webViewBackCallback.setEnabled(false);
-		webView.destroy();
+		if (webView != null) {
+			try {
+				webView.stopLoading();
+				if (webView.getParent() instanceof ViewGroup) {
+					((ViewGroup) webView.getParent()).removeView(webView);
+				}
+				webView.destroy();
+			} catch (Throwable ignored) {
+			}
+			webView = null;
+		}
 	}
 
 	@Override
@@ -1097,7 +1166,8 @@ public class PulseBrowserFragment extends BaseFragment
 	@Override
 	public void onMeshStatusChanged(PulseMultipathRouter.MeshStatusSnapshot snap) {
 		runOnUiThreadUnlessDestroyed(() -> {
-			if (!isAdded()) return;
+			if (!isAdded() || getContext() == null) return;
+			updateWebViewNetworkAvailability();
 			tvMeshNodes.setText(getString(R.string.pulse_monitor_nodes,
 					snap.normalPhoneNodes, snap.communityGatewayNodes));
 			if (snap.linkSummary == PulseMultipathRouter.ActiveLinkSummary.WIFI_DIRECT_TURBO) {
@@ -1107,14 +1177,14 @@ public class PulseBrowserFragment extends BaseFragment
 			} else {
 				tvMeshLinkType.setText(R.string.pulse_monitor_link_none);
 			}
-			String speedStr = snap.combinedThroughputBps > 0
-					? Formatter.formatShortFileSize(requireContext(), snap.combinedThroughputBps / 8) + "/s"
-					: (snap.dtnPendingCount > 0
-					? getString(R.string.pulse_dtn_pending, snap.dtnPendingCount)
-					: "0 KB/s");
-			tvRaidSpeed.setText(getString(R.string.pulse_monitor_speed, speedStr));
 			if (switchShareInternet.isChecked() != snap.shareInternetEnabled) {
 				switchShareInternet.setChecked(snap.shareInternetEnabled);
+			}
+			String urlText = etBrowserUrl != null && etBrowserUrl.getText() != null
+					? etBrowserUrl.getText().toString().trim() : "";
+			if ((currentPageUrl == null || currentPageUrl.startsWith("about:"))
+					&& urlText.isEmpty()) {
+				loadWelcomeHomePage();
 			}
 		});
 	}

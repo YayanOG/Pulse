@@ -1,13 +1,16 @@
 package org.pulse.mesh.net;
 
 import org.pulse.mesh.community.CommunityCacheStore;
+import org.pulse.mesh.community.PrivateNetworkFirewall;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.Socket;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -43,10 +46,12 @@ import okhttp3.ResponseBody;
 @Singleton
 public class PulseMultipathRouter {
 
+	public static final int BLE_CHUNK_SIZE = 16 * 1024;             // 16 KB
 	public static final int BLUETOOTH_CHUNK_SIZE = 64 * 1024;       // 64 KB
 	public static final int WIFI_DIRECT_CHUNK_SIZE = 256 * 1024;    // 256 KB
 	public static final int WIFI_MULTI_CHUNK_SIZE = 512 * 1024;     // 512 KB
 	public static final int COMMUNITY_GATEWAY_WEIGHT_PCT = 80;      // 75-85% target
+	private static final int MAX_CACHEABLE_RESPONSE_BYTES = 4 * 1024 * 1024;
 
 	public enum ActiveLinkSummary {
 		NONE,
@@ -144,13 +149,15 @@ public class PulseMultipathRouter {
 	private final AtomicReference<CommunityCacheStore> localCache = new AtomicReference<>();
 	@Nullable
 	private final AdGuardDnsResolver adGuardDnsResolver;
+	private volatile PrivateNetworkFirewall directFirewall = new PrivateNetworkFirewall();
 	private final OkHttpClient directClient;
 
 	@Inject
 	public PulseMultipathRouter(AdGuardDnsResolver adGuardDnsResolver) {
 		this.adGuardDnsResolver = adGuardDnsResolver;
+		this.directFirewall.setDnsResolver(adGuardDnsResolver);
 		this.directClient = new OkHttpClient.Builder()
-				.dns(adGuardDnsResolver)
+				.dns(wrapFirewallDns(adGuardDnsResolver))
 				.connectTimeout(15, TimeUnit.SECONDS)
 				.readTimeout(30, TimeUnit.SECONDS)
 				.followRedirects(true)
@@ -161,11 +168,33 @@ public class PulseMultipathRouter {
 	public PulseMultipathRouter() {
 		this.adGuardDnsResolver = null;
 		this.directClient = new OkHttpClient.Builder()
-				.dns(Dns.SYSTEM)
+				.dns(wrapFirewallDns(Dns.SYSTEM))
 				.connectTimeout(15, TimeUnit.SECONDS)
 				.readTimeout(30, TimeUnit.SECONDS)
 				.followRedirects(true)
 				.build();
+	}
+
+	void setDirectFirewall(@Nullable PrivateNetworkFirewall firewall) {
+		this.directFirewall = firewall;
+	}
+
+	private Dns wrapFirewallDns(Dns delegate) {
+		return hostname -> {
+			List<InetAddress> resolved = delegate.lookup(hostname);
+			PrivateNetworkFirewall fw = directFirewall;
+			if (fw != null) {
+				try {
+					fw.validateHostAndPort(hostname, 443);
+					for (InetAddress addr : resolved) {
+						fw.validateAddress(addr);
+					}
+				} catch (SecurityException se) {
+					throw new UnknownHostException("Blocked by PrivateNetworkFirewall: " + se.getMessage());
+				}
+			}
+			return resolved;
+		};
 	}
 
 	@Nullable
@@ -261,7 +290,7 @@ public class PulseMultipathRouter {
 			if (!p.isConnected()) continue;
 			if (p.isCommunityGateway()) community++;
 			else normal++;
-			if (p.getLinkType() == PulsePeerNode.LinkType.WIFI_DIRECT) hasWifi = true;
+			if (p.getLinkType().isWifi()) hasWifi = true;
 			else hasBt = true;
 			if (p.hasInternetUplink() || p.getBytesTransferred() > 0) {
 				totalBps += p.getEwmaThroughputBps();
@@ -283,14 +312,18 @@ public class PulseMultipathRouter {
 
 	public static int selectChunkSize(List<PulsePeerNode> gateways) {
 		int wifiCount = 0;
+		boolean allBle = !gateways.isEmpty();
 		for (PulsePeerNode p : gateways) {
-			if (p.getLinkType() == PulsePeerNode.LinkType.WIFI_DIRECT) {
+			if (p.getLinkType().isWifi()) {
 				wifiCount++;
+				allBle = false;
+			} else if (p.getLinkType() != PulsePeerNode.LinkType.BLUETOOTH_BLE) {
+				allBle = false;
 			}
 		}
 		if (wifiCount >= 2) return WIFI_MULTI_CHUNK_SIZE;
 		if (wifiCount == 1) return WIFI_DIRECT_CHUNK_SIZE;
-		return BLUETOOTH_CHUNK_SIZE;
+		return allBle ? BLE_CHUNK_SIZE : BLUETOOTH_CHUNK_SIZE;
 	}
 
 	public static PulsePeerNode selectPeerForChunk(List<PulsePeerNode> gateways, int chunkIndex) {
@@ -372,24 +405,24 @@ public class PulseMultipathRouter {
 
 				@Override
 				public Socket createSocket(String host, int port) throws IOException {
-					return p.openBlindTunnelSocket(host, port, 15_000);
+					return p.openBlindTunnelSocket(host, port, 25_000);
 				}
 
 				@Override
 				public Socket createSocket(String host, int port, InetAddress localHost, int localPort)
 						throws IOException {
-					return p.openBlindTunnelSocket(host, port, 15_000);
+					return p.openBlindTunnelSocket(host, port, 25_000);
 				}
 
 				@Override
 				public Socket createSocket(InetAddress host, int port) throws IOException {
-					return p.openBlindTunnelSocket(host.getHostName(), port, 15_000);
+					return p.openBlindTunnelSocket(host.getHostName(), port, 25_000);
 				}
 
 				@Override
 				public Socket createSocket(InetAddress address, int port,
 						InetAddress localAddress, int localPort) throws IOException {
-					return p.openBlindTunnelSocket(address.getHostName(), port, 15_000);
+					return p.openBlindTunnelSocket(address.getHostName(), port, 25_000);
 				}
 			};
 			return directClient.newBuilder()
@@ -405,10 +438,11 @@ public class PulseMultipathRouter {
 			boolean forceMeshOnly) throws IOException {
 		CommunityCacheStore cache = localCache.get();
 		if (cache != null) {
-			byte[] cached = cache.get(url);
+			CommunityCacheStore.CacheRecord cached = cache.getRecord(url);
 			if (cached != null) {
-				return new HttpFetchResult(200, guessContentType(url), "",
-						cached.length, new ByteArrayInputStream(cached), true);
+				return new HttpFetchResult(cached.statusCode, cached.contentType,
+						cached.contentEncoding, cached.body.length,
+						new ByteArrayInputStream(cached.body), true);
 			}
 		}
 
@@ -423,9 +457,11 @@ public class PulseMultipathRouter {
 		for (PulsePeerNode gw : gateways) {
 			if (gw.isCommunityGateway()) {
 				byte[] remoteHit = gw.lookupRemoteCache(url, 1500);
-				if (remoteHit != null && remoteHit.length > 0) {
-					return new HttpFetchResult(200, guessContentType(url), "",
-							remoteHit.length, new ByteArrayInputStream(remoteHit), true);
+				CommunityCacheStore.CacheRecord rec = CommunityCacheStore.CacheRecord.decode(remoteHit);
+				if (rec != null && !rec.isExpired(System.currentTimeMillis())) {
+					return new HttpFetchResult(rec.statusCode, rec.contentType,
+							rec.contentEncoding, rec.body.length,
+							new ByteArrayInputStream(rec.body), true);
 				}
 			}
 		}
@@ -481,20 +517,16 @@ public class PulseMultipathRouter {
 					resp.close();
 					throw new IOException("Empty response body");
 				}
-				byte[] bytes = body.bytes();
 				String ct = resp.header("Content-Type");
 				String ce = resp.header("Content-Encoding");
 				String etag = resp.header("ETag");
 				String cc = resp.header("Cache-Control");
+				long cl = body.contentLength();
 				int code = resp.code();
-				resp.close();
-				gw.recordTransferSample(bytes.length, System.currentTimeMillis() - start);
-				notifyListeners();
-				if (cache != null && code == 200 && bytes.length < 4 * 1024 * 1024) {
-					cache.put(url, bytes);
-				}
-				return new HttpFetchResult(code, ct, ce, bytes.length,
-						new ByteArrayInputStream(bytes), true, etag, cc);
+				InputStream stream = new ResponseClosingCachingInputStream(
+						resp, body.byteStream(), url, code, ct, ce, cc, cl,
+						cache, gw, start);
+				return new HttpFetchResult(code, ct, ce, cl, stream, true, etag, cc);
 			} catch (IOException e) {
 				lastErr = e;
 			}
@@ -582,17 +614,150 @@ public class PulseMultipathRouter {
 			resp.close();
 			throw new IOException("Empty direct HTTP response");
 		}
-		byte[] data = body.bytes();
 		String ct = resp.header("Content-Type");
 		String ce = resp.header("Content-Encoding");
+		String cc = resp.header("Cache-Control");
+		long cl = body.contentLength();
 		int code = resp.code();
-		resp.close();
 		CommunityCacheStore cache = localCache.get();
-		if (cache != null && code == 200 && data.length < 4 * 1024 * 1024) {
-			cache.put(url, data);
+		InputStream stream = new ResponseClosingCachingInputStream(
+				resp, body.byteStream(), url, code, ct, ce, cc, cl,
+				cache, null, System.currentTimeMillis());
+		return new HttpFetchResult(code, ct, ce, cl, stream, false);
+	}
+
+	private static long parseCacheTtlMs(@Nullable String cacheControl) {
+		if (cacheControl == null || cacheControl.isEmpty()) {
+			return CommunityCacheStore.DEFAULT_TTL_MS;
 		}
-		return new HttpFetchResult(code, ct, ce, data.length,
-				new ByteArrayInputStream(data), false);
+		String lower = cacheControl.toLowerCase(java.util.Locale.US);
+		if (lower.contains("no-store")) {
+			return -1L;
+		}
+		int idx = lower.indexOf("max-age=");
+		if (idx >= 0) {
+			int start = idx + 8;
+			int end = start;
+			while (end < lower.length() && Character.isDigit(lower.charAt(end))) {
+				end++;
+			}
+			if (end > start) {
+				try {
+					long sec = Long.parseLong(lower.substring(start, end));
+					return Math.max(10_000L, Math.min(24L * 3600_000L, sec * 1000L));
+				} catch (NumberFormatException ignored) {
+				}
+			}
+		}
+		return CommunityCacheStore.DEFAULT_TTL_MS;
+	}
+
+	private final class ResponseClosingCachingInputStream extends FilterInputStream {
+		private final Response response;
+		private final String url;
+		private final int statusCode;
+		@Nullable
+		private final String contentType;
+		@Nullable
+		private final String contentEncoding;
+		private final long cacheTtlMs;
+		@Nullable
+		private final CommunityCacheStore cacheStore;
+		@Nullable
+		private final PulsePeerNode gateway;
+		private final long startMs;
+		private final AtomicBoolean closedOnce = new AtomicBoolean(false);
+		private final AtomicBoolean finalized = new AtomicBoolean(false);
+		@Nullable
+		private ByteArrayOutputStream cacheBuffer;
+		private long totalRead = 0L;
+
+		ResponseClosingCachingInputStream(Response response, InputStream in,
+				String url, int statusCode, @Nullable String contentType,
+				@Nullable String contentEncoding, @Nullable String cacheControl,
+				long expectedLength, @Nullable CommunityCacheStore cacheStore,
+				@Nullable PulsePeerNode gateway, long startMs) {
+			super(in);
+			this.response = response;
+			this.url = url;
+			this.statusCode = statusCode;
+			this.contentType = contentType;
+			this.contentEncoding = contentEncoding;
+			this.cacheTtlMs = parseCacheTtlMs(cacheControl);
+			this.cacheStore = cacheStore;
+			this.gateway = gateway;
+			this.startMs = startMs;
+			boolean shouldBuffer = cacheStore != null
+					&& statusCode == 200
+					&& this.cacheTtlMs > 0
+					&& (expectedLength < 0 || expectedLength <= MAX_CACHEABLE_RESPONSE_BYTES);
+			if (shouldBuffer) {
+				int initCap = expectedLength > 0
+						? (int) Math.min(65_536L, expectedLength) : 16_384;
+				this.cacheBuffer = new ByteArrayOutputStream(initCap);
+			}
+		}
+
+		@Override
+		public int read() throws IOException {
+			int b = super.read();
+			if (b == -1) {
+				onEof();
+			} else {
+				totalRead++;
+				if (cacheBuffer != null) {
+					if (cacheBuffer.size() + 1 <= MAX_CACHEABLE_RESPONSE_BYTES) {
+						cacheBuffer.write(b);
+					} else {
+						cacheBuffer = null;
+					}
+				}
+			}
+			return b;
+		}
+
+		@Override
+		public int read(byte[] b, int off, int len) throws IOException {
+			int n = super.read(b, off, len);
+			if (n == -1) {
+				onEof();
+			} else if (n > 0) {
+				totalRead += n;
+				if (cacheBuffer != null) {
+					if (cacheBuffer.size() + n <= MAX_CACHEABLE_RESPONSE_BYTES) {
+						cacheBuffer.write(b, off, n);
+					} else {
+						cacheBuffer = null;
+					}
+				}
+			}
+			return n;
+		}
+
+		private void onEof() {
+			if (!finalized.compareAndSet(false, true)) return;
+			if (gateway != null && totalRead > 0) {
+				gateway.recordTransferSample(totalRead, System.currentTimeMillis() - startMs);
+				notifyListeners();
+			}
+			ByteArrayOutputStream buf = cacheBuffer;
+			cacheBuffer = null;
+			if (cacheStore != null && buf != null && statusCode == 200 && buf.size() > 0) {
+				cacheStore.put(url, statusCode, contentType, contentEncoding,
+						cacheTtlMs, buf.toByteArray());
+			}
+		}
+
+		@Override
+		public void close() throws IOException {
+			if (!closedOnce.compareAndSet(false, true)) return;
+			cacheBuffer = null;
+			try {
+				super.close();
+			} finally {
+				response.close();
+			}
+		}
 	}
 
 	private static String guessContentType(String url) {

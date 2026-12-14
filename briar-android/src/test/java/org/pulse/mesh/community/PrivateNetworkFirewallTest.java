@@ -58,4 +58,43 @@ public class PrivateNetworkFirewallTest {
 			fw.validateAddress(addr);
 		}
 	}
+
+	@Test
+	public void testBlocksTransitionIpv6PrefixesAndBenchmarkRange() throws Exception {
+		String[] blocked = {
+				"64:ff9b::192.168.1.1",
+				"64:ff9b:1::10.0.0.1",
+				"2002:c0a8:0101::1",
+				"2001:0000::1",
+				"0:0:0:0:0:0:c0a8:0101",
+				"198.18.0.1",
+				"198.19.255.254"
+		};
+		for (String ip : blocked) {
+			InetAddress addr = InetAddress.getByName(ip);
+			assertTrue("Expected blocked transition/benchmark IP: " + ip,
+					PrivateNetworkFirewall.isBlockedAddress(addr));
+		}
+	}
+
+	@Test
+	public void testRelayPortWhitelistBlocksDangerousPorts() {
+		PrivateNetworkFirewall fw = new PrivateNetworkFirewall();
+		fw.setRelayPortWhitelistEnabled(true);
+
+		fw.validateHostAndPort("example.org", 80);
+		fw.validateHostAndPort("example.org", 443);
+		fw.validateHostAndPort("dns.adguard-dns.com", 853);
+
+		int[] blockedPorts = {22, 25, 445, 3389};
+		for (int port : blockedPorts) {
+			boolean threw = false;
+			try {
+				fw.validateHostAndPort("example.org", port);
+			} catch (SecurityException expected) {
+				threw = true;
+			}
+			assertTrue("Expected port " + port + " to be blocked", threw);
+		}
+	}
 }

@@ -19,10 +19,16 @@ import org.pulse.mesh.net.TokenBucketRateLimiter;
 
 import java.io.File;
 import java.util.Calendar;
+import java.util.Collections;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+
+import org.pulse.mesh.settings.PulsePreferences;
 
 import javax.annotation.Nullable;
 import javax.inject.Inject;
@@ -108,7 +114,12 @@ public class CommunityServerManager {
 	private final AtomicInteger maxSpeedMbps = new AtomicInteger(25);
 	private final AtomicInteger dailyLimitGb = new AtomicInteger(10);
 	private final AtomicInteger minBatteryPct = new AtomicInteger(20);
+	private final AtomicInteger maxClients = new AtomicInteger(10);
+	private final AtomicInteger maxStreamsPerPeer = new AtomicInteger(10);
 	private final AtomicLong dailyBytesShared = new AtomicLong(0L);
+	private final Map<String, AtomicLong> perPeerDailyBytes = new ConcurrentHashMap<>();
+	private final Map<String, TokenBucketRateLimiter> perPeerRateLimiters = new ConcurrentHashMap<>();
+	private final Set<String> activeRelayPeers = Collections.newSetFromMap(new ConcurrentHashMap<>());
 	private volatile int trackedDayOfYear;
 	private volatile long lastStatsNotifyMs = 0L;
 	private volatile boolean lastUplinkState = false;
@@ -123,6 +134,7 @@ public class CommunityServerManager {
 		this.prefs = PreferenceManager.getDefaultSharedPreferences(app);
 
 		this.firewall.setDnsResolver(adGuardDnsResolver);
+		this.firewall.setRelayPortWhitelistEnabled(true);
 		this.firewall.setBlockCallback(target -> notifyListeners());
 
 		this.baseStationEnabled.set(prefs.getBoolean(PREF_BASE_STATION, false));
@@ -131,6 +143,9 @@ public class CommunityServerManager {
 		this.maxSpeedMbps.set(prefs.getInt(PREF_MAX_SPEED_MBPS, 25));
 		this.dailyLimitGb.set(prefs.getInt(PREF_DAILY_LIMIT_GB, 10));
 		this.minBatteryPct.set(prefs.getInt(PREF_MIN_BATTERY_PCT, 20));
+		this.maxClients.set(readIntPref(PulsePreferences.KEY_BASE_STATION_MAX_CLIENTS, 10, 1, 50));
+		this.maxStreamsPerPeer.set(
+				readIntPref(PulsePreferences.KEY_BASE_STATION_MAX_STREAMS_PER_PEER, 10, 2, 32));
 
 		int cacheGb = prefs.getInt(PREF_CACHE_GB, 2);
 		File cacheDir = new File(app.getNoBackupFilesDir(), "pulse_community_cache");
@@ -258,8 +273,96 @@ public class CommunityServerManager {
 		int clamped = Math.max(1, Math.min(200, mbps));
 		maxSpeedMbps.set(clamped);
 		rateLimiter.setMaxMbps(clamped);
+		rebalancePeerLimiters();
 		prefs.edit().putInt(PREF_MAX_SPEED_MBPS, clamped).apply();
 		notifyListeners();
+	}
+
+	public void setMaxClients(int clients) {
+		int clamped = Math.max(1, Math.min(50, clients));
+		maxClients.set(clamped);
+		prefs.edit().putString(PulsePreferences.KEY_BASE_STATION_MAX_CLIENTS,
+				String.valueOf(clamped)).apply();
+		notifyListeners();
+	}
+
+	public int getMaxClients() {
+		return maxClients.get();
+	}
+
+	public void setMaxStreamsPerPeer(int maxStreams) {
+		int clamped = Math.max(2, Math.min(32, maxStreams));
+		maxStreamsPerPeer.set(clamped);
+		prefs.edit().putString(PulsePreferences.KEY_BASE_STATION_MAX_STREAMS_PER_PEER,
+				String.valueOf(clamped)).apply();
+	}
+
+	public int getMaxStreamsPerPeer() {
+		return maxStreamsPerPeer.get();
+	}
+
+	public boolean canRelayForPeer(@Nullable String peerId) {
+		if (!canRelayNow()) return false;
+		if (peerId == null || peerId.isEmpty()) return false;
+		if (!activeRelayPeers.contains(peerId) && activeRelayPeers.size() >= maxClients.get()) {
+			return false;
+		}
+		long totalLimitBytes = (long) dailyLimitGb.get() * 1024L * 1024L * 1024L;
+		int cap = maxClients.get();
+		long peerLimitBytes = cap <= 1
+				? totalLimitBytes
+				: Math.max(256L * 1024L * 1024L, totalLimitBytes / Math.min(4, cap));
+		AtomicLong used = perPeerDailyBytes.get(peerId);
+		return used == null || used.get() < peerLimitBytes;
+	}
+
+	public TokenBucketRateLimiter getPeerRateLimiter(String peerId) {
+		int perPeerMbps = Math.max(1, maxSpeedMbps.get() / Math.max(1, activeRelayPeers.size()));
+		return perPeerRateLimiters.computeIfAbsent(peerId, k -> new TokenBucketRateLimiter(perPeerMbps));
+	}
+
+	public void onPeerRelaySessionOpened(@Nullable String peerId) {
+		if (peerId != null && !peerId.isEmpty() && activeRelayPeers.add(peerId)) {
+			rebalancePeerLimiters();
+		}
+	}
+
+	public void onPeerRelaySessionClosed(@Nullable String peerId, int remainingStreams) {
+		if (peerId != null && remainingStreams <= 0 && activeRelayPeers.remove(peerId)) {
+			rebalancePeerLimiters();
+		}
+	}
+
+	public void recordPeerRelayedBytes(@Nullable String peerId, long bytes) {
+		if (bytes <= 0) return;
+		recordRelayedBytes(bytes);
+		if (peerId != null && !peerId.isEmpty()) {
+			perPeerDailyBytes.computeIfAbsent(peerId, k -> new AtomicLong(0L)).addAndGet(bytes);
+		}
+	}
+
+	private void rebalancePeerLimiters() {
+		int perPeerMbps = Math.max(1, maxSpeedMbps.get() / Math.max(1, activeRelayPeers.size()));
+		for (TokenBucketRateLimiter limiter : perPeerRateLimiters.values()) {
+			limiter.setMaxMbps(perPeerMbps);
+		}
+	}
+
+	private int readIntPref(String key, int def, int min, int max) {
+		try {
+			String raw = prefs.getString(key, null);
+			if (raw != null) {
+				int parsed = Integer.parseInt(raw.trim());
+				return Math.max(min, Math.min(max, parsed));
+			}
+		} catch (Exception ignored) {
+		}
+		try {
+			int val = prefs.getInt(key, def);
+			return Math.max(min, Math.min(max, val));
+		} catch (Exception ignored) {
+		}
+		return def;
 	}
 
 	public void setDailyLimitGb(int gb) {
@@ -329,6 +432,7 @@ public class CommunityServerManager {
 		if (today != trackedDayOfYear) {
 			trackedDayOfYear = today;
 			dailyBytesShared.set(0L);
+			perPeerDailyBytes.clear();
 			prefs.edit().putInt(PREF_DAILY_DAY, today).putLong(PREF_DAILY_BYTES, 0L).apply();
 		}
 	}

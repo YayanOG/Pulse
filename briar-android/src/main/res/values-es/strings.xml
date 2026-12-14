@@ -712,11 +712,17 @@
   <string name="link_warning_text">Eso puede usarse para identificarte. Piensa en si confías en la persona que te envió el enlace y considera la opción de abrirlo con el Navegador Tor.</string>
   <string name="link_warning_open_link">Abrir enlace</string>
   <!--Crash Reporter-->
-  <string name="crash_report_title">Informe de falla de Pulse</string>
-  <string name="briar_crashed">Lo sentimos, Pulse se colgó.</string>
-  <string name="not_your_fault">No es tu culpa.</string>
-  <string name="please_send_report">Por favor, ayúdanos a mejorar Pulse enviándonos un informe de falla.</string>
-  <string name="report_is_encrypted">Prometemos que el informe se cifrará y se enviará de forma segura.</string>
+  <string name="crash_report_title">Diagnóstico y fallo de Pulse</string>
+  <string name="briar_crashed">Pulse encontró un error inesperado</string>
+  <string name="not_your_fault">El informe técnico se guardó localmente en tu dispositivo.</string>
+  <string name="please_send_report">Puedes revisar el detalle, copiarlo o reportarlo en GitHub Issues.</string>
+  <string name="report_is_encrypted">No incluye jamás mensajes privados, contactos ni llaves.</string>
+  <string name="pulse_crash_view_detail">Ver detalle técnico</string>
+  <string name="pulse_crash_hide_detail">Ocultar detalle</string>
+  <string name="pulse_crash_copy">Copiar informe de error</string>
+  <string name="pulse_crash_copied">Informe de error copiado al portapapeles</string>
+  <string name="pulse_crash_github">Reportar en GitHub Issues</string>
+  <string name="pulse_crash_empty">Sin detalles de error capturados.</string>
   <string name="feedback_title">Danos tu opinión</string>
   <string name="describe_crash">Describe qué ha ocurrido (opcional)</string>
   <string name="enter_feedback">Escribe tu comentario</string>
@@ -933,6 +939,9 @@
   <string name="community_server_cache_label">Capacidad Almacén Local: %d GB</string>
   <string name="community_server_cache_usage">Caché usado: %1$s / %2$s</string>
   <string name="community_server_clear_cache">Vaciar Almacén Local</string>
+  <string name="community_server_access_contacts_only">Solo mis contactos verificados (recomendado)</string>
+  <string name="community_server_access_contacts_hint">Solo contactos verificados de Briar pueden abrir túneles a internet (puertos 80/443/853).</string>
+  <string name="community_server_access_open_hint">Modo Emergencia / Comunidad abierta: vecinos cercanos pueden usar puertos 80/443/853 con cuota por peer.</string>
   <string name="community_server_firewall_status">Aislamiento LAN ACTIVO: 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 y link-local bloqueados (%d bloqueos)</string>
 	<!-- Pulse v1.0.1: modo de acceso, navegador en pantalla completa y comentarios por GitHub -->
 	<string name="pref_startup_unlock_title">Cómo entrar a Pulse</string>
@@ -1039,4 +1048,48 @@
 	<string name="pulse_video_profile_480p">480p Equilibrado (600 kbps H.264)</string>
 	<string name="pulse_pref_video_auto_title">Recibir videos automáticamente</string>
 	<string name="pulse_pref_video_auto_summary">Ensambla automáticamente los videos recibidos en chats y grupos</string>
+
+	<!-- Pulse v1.2.0: Llamadas en vivo, Navegador limpio y Diagnóstico -->
+	<string name="pulse_group_voice_in_queue">En cola para hablar</string>
+	<string name="pulse_live_call_title">Llamada en vivo</string>
+	<string name="pulse_live_call_channel_desc">Llamadas de voz cifradas entrantes y activas en Pulse</string>
+	<string name="pulse_1to1_live_call_badge">LLAMADA EN VIVO 1 A 1</string>
+	<string name="pulse_group_live_call_badge">SALA DE LLAMADA GRUPAL EN VIVO</string>
+	<string name="pulse_call_state_calling">Llamando…</string>
+	<string name="pulse_call_state_ringing">Sonando…</string>
+	<string name="pulse_call_state_incoming">Llamada entrante…</string>
+	<string name="pulse_call_state_connected">Conectada · Opus Full-Duplex</string>
+	<string name="pulse_call_state_rejected">Llamada rechazada</string>
+	<string name="pulse_call_state_ended">Llamada finalizada</string>
+	<string name="pulse_call_state_no_answer">Sin respuesta</string>
+	<string name="pulse_group_call_title_incoming">Llamada grupal (%s)</string>
+	<string name="pulse_call_notif_1to1">Llamada entrante de %s</string>
+	<string name="pulse_call_notif_group">%s inició una llamada grupal en vivo</string>
+	<string name="pulse_call_accept">Contestar</string>
+	<string name="pulse_call_reject">Rechazar</string>
+	<string name="pulse_call_join">Unirse</string>
+	<string name="pulse_call_hangup">Colgar</string>
+	<string name="pulse_call_leave_group">Salir</string>
+	<string name="pulse_voice_earpiece">Auricular</string>
+	<string name="pulse_call_participant_muted">Silenciado</string>
+	<string name="pulse_call_participant_speaking">Hablando</string>
+	<string name="pulse_call_participant_listening">En llamada</string>
+	<string name="pulse_browser_home_connected">Malla / Salida disponible</string>
+	<string name="pulse_browser_home_offline">Offline · Esperando malla</string>
+	<string name="pulse_browser_home_hint">Escribe una URL o búsqueda arriba. Usa ☆ para guardar copias offline.</string>
+	<string name="pulse_pref_opus_adaptive_title">Bitrate Opus adaptativo</string>
+	<string name="pulse_pref_opus_adaptive_summary">Sube automáticamente a 24 kbps en Wi-Fi Local/Directo y optimiza ancho de banda en Bluetooth/Tor</string>
+	<string name="pulse_pref_cat_diagnostics">Diagnóstico, Errores y Guía de Malla</string>
+	<string name="pulse_pref_diag_status_title">Estado de transportes y audio</string>
+	<string name="pulse_pref_diag_status_loading">Consultando transportes…</string>
+	<string name="pulse_pref_diag_copy_title">Copiar registro técnico</string>
+	<string name="pulse_pref_diag_copy_summary">Copia el diagnóstico sanitizado de BT, Wi-Fi, Estación Base, Tor y Opus (sin datos privados)</string>
+	<string name="pulse_pref_diag_copied">Registro técnico copiado al portapapeles</string>
+	<string name="pulse_pref_diag_crash_title">Último error crítico guardado</string>
+	<string name="pulse_pref_diag_crash_present">Informe sanitizado disponible — toca para ver o copiar</string>
+	<string name="pulse_pref_diag_crash_none">No hay crasheos recientes guardados</string>
+	<string name="pulse_pref_mesh_guide_title">Cómo funciona la malla y el navegador</string>
+	<string name="pulse_pref_mesh_guide_summary">Bluetooth Classic EDR, respaldo BLE, Wi-Fi Local/Directo, Estación Base y motor Opus</string>
+	<string name="pulse_pref_mesh_guide_body">Pulse enruta chats, llamadas y tráfico web cifrados P2P sin servidores centrales en la nube:\n\n• Malla Bluetooth + Puente Bramble: BLE descubre teléfonos cercanos rápido y asciende a Bluetooth Classic EDR RFCOMM con compresión Deflate.\n• Wi-Fi Local / Wi-Fi Direct: Eleva automáticamente la velocidad en red local o directa para llamadas Opus HD y túnel web.\n• Estación Base (Servidor Comunitario): Un teléfono con Wi-Fi o datos comparte salida segura al navegador de nodos Bluetooth offline con caché local y AdGuard DNS.\n• Motor de Voz: Walkie-Talkie por turnos y Llamadas en Vivo Full-Duplex sobre Opus con cancelación de eco (AEC), supresión de ruido y DTX/FEC.</string>
+	<string name="pulse_pref_mesh_guide_open_docs">Abrir documentación GitHub</string>
 </resources>

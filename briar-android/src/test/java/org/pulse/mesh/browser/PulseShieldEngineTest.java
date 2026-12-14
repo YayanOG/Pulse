@@ -104,4 +104,21 @@ public class PulseShieldEngineTest {
 		assertTrue(reader.contains("redes comunitarias sin internet"));
 		assertFalse(reader.contains("alert(1)"));
 	}
+
+	@Test
+	public void testPureReaderHtmlEscapesLiteralScriptAndImgOnerrorXss() {
+		String rawHtml = "<html><head><title>Xss &lt;script&gt;alert(9)&lt;/script&gt;</title></head>"
+				+ "<body><article><p>Texto seguro seguido de &lt;script&gt;alert(1)&lt;/script&gt; "
+				+ "y &lt;img src=x onerror=alert(2)&gt; dentro del articulo.</p></article></body></html>";
+
+		String reader = PulseShieldEngine.extractPureReaderHtml(rawHtml, "https://example.org/post");
+		assertTrue("Reader HTML must include strict CSP",
+				reader.contains("Content-Security-Policy"));
+		assertFalse("Literal <script> must be escaped, never injected",
+				reader.contains("<script>alert(1)</script>"));
+		assertFalse("Literal <img onerror=...> must be escaped, never injected",
+				reader.contains("<img src=x onerror=alert(2)>"));
+		assertTrue(reader.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+		assertTrue(reader.contains("&lt;img src=x onerror=alert(2)&gt;"));
+	}
 }

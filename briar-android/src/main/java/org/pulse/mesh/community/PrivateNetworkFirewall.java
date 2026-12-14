@@ -8,7 +8,11 @@ import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 import javax.annotation.Nullable;
@@ -26,11 +30,27 @@ public class PrivateNetworkFirewall {
 		void onPrivateAddressBlocked(String target);
 	}
 
+	public static final Set<Integer> ALLOWED_RELAY_PORTS =
+			Collections.unmodifiableSet(new HashSet<>(Arrays.asList(80, 443, 853)));
+
 	private final AtomicLong blockedAttempts = new AtomicLong(0);
+	private volatile boolean relayPortWhitelistEnabled = false;
 	@Nullable
 	private volatile AdGuardDnsResolver dnsResolver;
 	@Nullable
 	private volatile BlockCallback blockCallback;
+
+	public void setRelayPortWhitelistEnabled(boolean enabled) {
+		this.relayPortWhitelistEnabled = enabled;
+	}
+
+	public boolean isRelayPortWhitelistEnabled() {
+		return relayPortWhitelistEnabled;
+	}
+
+	public static boolean isAllowedRelayPort(int port) {
+		return ALLOWED_RELAY_PORTS.contains(port);
+	}
 
 	public void setDnsResolver(@Nullable AdGuardDnsResolver dnsResolver) {
 		this.dnsResolver = dnsResolver;
@@ -59,12 +79,24 @@ public class PrivateNetworkFirewall {
 			recordBlocked(host + ":" + port);
 			throw new SecurityException("Invalid destination port blocked: " + port);
 		}
+		if (relayPortWhitelistEnabled && !isAllowedRelayPort(port)) {
+			recordBlocked(host + ":" + port);
+			throw new SecurityException("Destination port blocked by relay whitelist: " + port);
+		}
 		String lower = host.trim().toLowerCase();
 		if (lower.equals("localhost") || lower.endsWith(".local")
 				|| lower.endsWith(".internal") || lower.endsWith(".lan")
 				|| lower.endsWith(".home.arpa")) {
 			recordBlocked(host);
 			throw new SecurityException("Local hostname blocked by LAN firewall: " + host);
+		}
+	}
+
+	public void validateRelayHostAndPort(String host, int port) throws SecurityException {
+		validateHostAndPort(host, port);
+		if (!isAllowedRelayPort(port)) {
+			recordBlocked(host + ":" + port);
+			throw new SecurityException("Destination port blocked by relay whitelist: " + port);
 		}
 	}
 
@@ -98,19 +130,42 @@ public class PrivateNetworkFirewall {
 				System.arraycopy(raw, 12, v4, 0, 4);
 				return isBlockedIpv4(v4);
 			}
-			// :: and ::1
-			boolean allZeroExceptLast = true;
-			for (int i = 0; i < 15; i++) {
+			// ::/96 IPv4-compatible IPv6 addresses (includes :: and ::1)
+			boolean prefix96Zero = true;
+			for (int i = 0; i < 12; i++) {
 				if (raw[i] != 0) {
-					allZeroExceptLast = false;
+					prefix96Zero = false;
 					break;
 				}
 			}
-			if (allZeroExceptLast && (raw[15] == 0 || raw[15] == 1)) {
+			if (prefix96Zero) {
 				return true;
 			}
 			int firstByte = raw[0] & 0xFF;
 			int secondByte = raw[1] & 0xFF;
+			int thirdByte = raw[2] & 0xFF;
+			int fourthByte = raw[3] & 0xFF;
+			// 64:ff9b::/96 (NAT64 well-known) and 64:ff9b:1::/48 (NAT64 local-use)
+			if (firstByte == 0x00 && secondByte == 0x64 && thirdByte == 0xFF && fourthByte == 0x9B) {
+				boolean nat64WellKnown = true;
+				for (int i = 4; i < 12; i++) {
+					if (raw[i] != 0) {
+						nat64WellKnown = false;
+						break;
+					}
+				}
+				if (nat64WellKnown || (raw[4] == 0x00 && raw[5] == 0x01)) {
+					return true;
+				}
+			}
+			// 2002::/16 (6to4)
+			if (firstByte == 0x20 && secondByte == 0x02) {
+				return true;
+			}
+			// 2001:0000::/32 (Teredo)
+			if (firstByte == 0x20 && secondByte == 0x01 && thirdByte == 0x00 && fourthByte == 0x00) {
+				return true;
+			}
 			// fc00::/7 Unique Local Addresses (ULA)
 			if ((firstByte & 0xFE) == 0xFC) {
 				return true;
@@ -155,6 +210,8 @@ public class PrivateNetworkFirewall {
 		if (b0 == 192 && b1 == 0) return true;
 		// 192.168.0.0/16 (RFC 1918)
 		if (b0 == 192 && b1 == 168) return true;
+		// 198.18.0.0/15 (RFC 2544 benchmark testing)
+		if (b0 == 198 && (b1 == 18 || b1 == 19)) return true;
 		// 224.0.0.0/4 (Multicast) & 240.0.0.0/4 (Reserved/Broadcast)
 		if (b0 >= 224) return true;
 		return false;

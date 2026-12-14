@@ -64,6 +64,23 @@
 					android:layout_height="wrap_content"
 					android:layout_marginTop="4dp"
 					android:textSize="13sp" />
+
+				<com.google.android.material.switchmaterial.SwitchMaterial
+					android:id="@+id/switchContactsOnlyAccess"
+					android:layout_width="match_parent"
+					android:layout_height="wrap_content"
+					android:layout_marginTop="10dp"
+					android:text="@string/community_server_access_contacts_only"
+					android:textSize="14sp"
+					android:textStyle="bold" />
+
+				<TextView
+					android:id="@+id/tvAccessPolicyHint"
+					android:layout_width="match_parent"
+					android:layout_height="wrap_content"
+					android:layout_marginTop="2dp"
+					android:text="@string/community_server_access_contacts_hint"
+					android:textAppearance="@style/TextAppearance.MaterialComponents.Caption" />
 			</LinearLayout>
 		</com.google.android.material.card.MaterialCardView>
 

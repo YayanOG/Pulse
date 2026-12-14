@@ -22,6 +22,7 @@ import org.briarproject.briar.android.fragment.BaseFragment;
 import org.briarproject.nullsafety.MethodsNotNullByDefault;
 import org.briarproject.nullsafety.ParametersNotNullByDefault;
 import org.pulse.mesh.net.PulseMeshCoordinator;
+import org.pulse.mesh.settings.PulsePreferences;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -45,8 +46,12 @@ public class CommunityServerFragment extends BaseFragment
 	CommunityServerManager communityServerManager;
 	@Inject
 	PulseMeshCoordinator meshCoordinator;
+	@Inject
+	PulsePreferences pulsePreferences;
 
 	private SwitchMaterial switchBaseStation;
+	private SwitchMaterial switchContactsOnlyAccess;
+	private TextView tvAccessPolicyHint;
 	private TextView tvStatus;
 	private TextView tvStats;
 	private TextView tvMaxSpeed;
@@ -97,6 +102,8 @@ public class CommunityServerFragment extends BaseFragment
 	public void onViewCreated(View view, @Nullable Bundle savedInstanceState) {
 		super.onViewCreated(view, savedInstanceState);
 		switchBaseStation = view.findViewById(R.id.switchBaseStation);
+		switchContactsOnlyAccess = view.findViewById(R.id.switchContactsOnlyAccess);
+		tvAccessPolicyHint = view.findViewById(R.id.tvAccessPolicyHint);
 		tvStatus = view.findViewById(R.id.tvBaseStationStatus);
 		tvStats = view.findViewById(R.id.tvBaseStationStats);
 		tvMaxSpeed = view.findViewById(R.id.tvMaxSpeedLabel);
@@ -118,6 +125,18 @@ public class CommunityServerFragment extends BaseFragment
 					requestServerPermissionsIfNeeded();
 				}
 				meshCoordinator.refreshTransports();
+			}
+		});
+
+		boolean contactsOnly = pulsePreferences.isBaseStationContactsOnly();
+		switchContactsOnlyAccess.setChecked(contactsOnly);
+		updateAccessPolicyHint(contactsOnly);
+		switchContactsOnlyAccess.setOnCheckedChangeListener((btn, isChecked) -> {
+			if (btn.isPressed()) {
+				pulsePreferences.setBaseStationAccessPolicy(isChecked
+						? PulsePreferences.ACCESS_POLICY_CONTACTS_ONLY
+						: PulsePreferences.ACCESS_POLICY_OPEN_COMMUNITY);
+				updateAccessPolicyHint(isChecked);
 			}
 		});
 
@@ -161,7 +180,7 @@ public class CommunityServerFragment extends BaseFragment
 	}
 
 	private void renderStats(CommunityServerManager.CommunityStats s) {
-		if (!isAdded()) return;
+		if (!isAdded() || getView() == null || getContext() == null) return;
 		if (switchBaseStation.isChecked() != s.baseStationEnabled) {
 			switchBaseStation.setChecked(s.baseStationEnabled);
 		}
@@ -188,6 +207,19 @@ public class CommunityServerFragment extends BaseFragment
 		String maxStr = Formatter.formatShortFileSize(requireContext(), s.cacheMaxBytes);
 		tvCacheUsage.setText(getString(R.string.community_server_cache_usage, usedStr, maxStr));
 		tvFirewall.setText(getString(R.string.community_server_firewall_status, s.blockedLanAttempts));
+		boolean contactsOnly = pulsePreferences.isBaseStationContactsOnly();
+		if (switchContactsOnlyAccess.isChecked() != contactsOnly) {
+			switchContactsOnlyAccess.setChecked(contactsOnly);
+		}
+		updateAccessPolicyHint(contactsOnly);
+	}
+
+	private void updateAccessPolicyHint(boolean contactsOnly) {
+		if (tvAccessPolicyHint != null) {
+			tvAccessPolicyHint.setText(contactsOnly
+					? R.string.community_server_access_contacts_hint
+					: R.string.community_server_access_open_hint);
+		}
 	}
 
 	private void requestServerPermissionsIfNeeded() {

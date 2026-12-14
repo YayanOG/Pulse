@@ -745,11 +745,17 @@
 	<string name="link_warning_open_link">Open Link</string>
 
 	<!-- Crash Reporter -->
-	<string name="crash_report_title">Pulse Crash Report</string>
-	<string name="briar_crashed">Sorry, Pulse has crashed</string>
-	<string name="not_your_fault">This is not your fault.</string>
-	<string name="please_send_report">Please help us build a better Pulse by sending us a crash report.</string>
-	<string name="report_is_encrypted">We promise that the report is encrypted and sent securely.</string>
+	<string name="crash_report_title">Pulse Diagnostics &amp; Crash</string>
+	<string name="briar_crashed">Pulse encountered an unexpected error</string>
+	<string name="not_your_fault">The technical report was saved locally on this device.</string>
+	<string name="please_send_report">You can inspect, copy, or paste it into GitHub Issues.</string>
+	<string name="report_is_encrypted">Zero private messages, contacts, or keys are ever included.</string>
+	<string name="pulse_crash_view_detail">View technical detail</string>
+	<string name="pulse_crash_hide_detail">Hide detail</string>
+	<string name="pulse_crash_copy">Copy error report</string>
+	<string name="pulse_crash_copied">Sanitized error report copied to clipboard</string>
+	<string name="pulse_crash_github">Report on GitHub Issues</string>
+	<string name="pulse_crash_empty">No crash details captured yet.</string>
 	<string name="feedback_title">Feedback</string>
 	<string name="describe_crash">Describe what happened (optional)</string>
 	<string name="enter_feedback">Enter your feedback</string>
@@ -988,6 +994,9 @@
 	<string name="community_server_cache_label">Local Store Cache Size: %d GB</string>
 	<string name="community_server_cache_usage">Cache used: %1$s / %2$s</string>
 	<string name="community_server_clear_cache">Clear Local Cache</string>
+	<string name="community_server_access_contacts_only">Verified contacts only (recommended)</string>
+	<string name="community_server_access_contacts_hint">Only authenticated Briar contacts can open internet tunnels (ports 80/443/853).</string>
+	<string name="community_server_access_open_hint">Emergency / Open Community mode: nearby neighbors may relay HTTP/HTTPS/DoT within per-peer quotas.</string>
 	<string name="community_server_firewall_status">LAN Isolation Firewall ACTIVE: 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 &amp; link-local blocked (%d blocked)</string>
 
 	<!-- Pulse v1.0.1: startup unlock mode, fullscreen browser & GitHub feedback -->
@@ -1095,4 +1104,48 @@
 	<string name="pulse_video_profile_480p">480p Balanced (600 kbps H.264)</string>
 	<string name="pulse_pref_video_auto_title">Auto-receive compressed videos</string>
 	<string name="pulse_pref_video_auto_summary">Automatically assemble incoming Pulse videos in chats and groups</string>
+
+	<!-- Pulse v1.2.0: Live Calls, Clean Browser & Diagnostics -->
+	<string name="pulse_group_voice_in_queue">Queued to speak</string>
+	<string name="pulse_live_call_title">Live Call</string>
+	<string name="pulse_live_call_channel_desc">Incoming and active encrypted Pulse voice calls</string>
+	<string name="pulse_1to1_live_call_badge">1:1 LIVE VOICE CALL</string>
+	<string name="pulse_group_live_call_badge">GROUP LIVE CALL ROOM</string>
+	<string name="pulse_call_state_calling">Calling…</string>
+	<string name="pulse_call_state_ringing">Ringing…</string>
+	<string name="pulse_call_state_incoming">Incoming call…</string>
+	<string name="pulse_call_state_connected">Connected · Full-Duplex Opus</string>
+	<string name="pulse_call_state_rejected">Call declined</string>
+	<string name="pulse_call_state_ended">Call ended</string>
+	<string name="pulse_call_state_no_answer">No answer</string>
+	<string name="pulse_group_call_title_incoming">Group Call (%s)</string>
+	<string name="pulse_call_notif_1to1">Incoming call from %s</string>
+	<string name="pulse_call_notif_group">%s started a group live call</string>
+	<string name="pulse_call_accept">Answer</string>
+	<string name="pulse_call_reject">Decline</string>
+	<string name="pulse_call_join">Join</string>
+	<string name="pulse_call_hangup">Hang up</string>
+	<string name="pulse_call_leave_group">Leave call</string>
+	<string name="pulse_voice_earpiece">Earpiece</string>
+	<string name="pulse_call_participant_muted">Muted</string>
+	<string name="pulse_call_participant_speaking">Speaking</string>
+	<string name="pulse_call_participant_listening">Connected</string>
+	<string name="pulse_browser_home_connected">Mesh / Internet Ready</string>
+	<string name="pulse_browser_home_offline">Offline · Mesh Waiting</string>
+	<string name="pulse_browser_home_hint">Enter a URL or search above. Star pages (☆) to save offline copies.</string>
+	<string name="pulse_pref_opus_adaptive_title">Adaptive Opus bitrate</string>
+	<string name="pulse_pref_opus_adaptive_summary">Automatically raise to 24 kbps on Wi-Fi Local/Direct and save bandwidth on Bluetooth/Tor</string>
+	<string name="pulse_pref_cat_diagnostics">Diagnostics &amp; Mesh Documentation</string>
+	<string name="pulse_pref_diag_status_title">Transport &amp; Audio status</string>
+	<string name="pulse_pref_diag_status_loading">Checking transports…</string>
+	<string name="pulse_pref_diag_copy_title">Copy technical log</string>
+	<string name="pulse_pref_diag_copy_summary">Copies sanitized BT, Wi-Fi, Base Station, Tor &amp; Opus diagnostics (no private data)</string>
+	<string name="pulse_pref_diag_copied">Diagnostics log copied to clipboard</string>
+	<string name="pulse_pref_diag_crash_title">Last saved crash report</string>
+	<string name="pulse_pref_diag_crash_present">Sanitized crash report available — tap to view or copy</string>
+	<string name="pulse_pref_diag_crash_none">No unexpected crashes recorded locally</string>
+	<string name="pulse_pref_mesh_guide_title">How Pulse Mesh &amp; Browser work</string>
+	<string name="pulse_pref_mesh_guide_summary">Bluetooth Classic EDR, BLE fallback, Wi-Fi Direct/LAN, Base Station &amp; Opus details</string>
+	<string name="pulse_pref_mesh_guide_body">Pulse routes encrypted chats, calls, and web requests peer-to-peer without central cloud servers:\n\n• Bluetooth Mesh + Bramble Bridge: BLE discovers nearby phones fast and upgrades to Bluetooth Classic EDR RFCOMM with Deflate compression.\n• Wi-Fi Local / Wi-Fi Direct: Automatically elevates speed on local Wi-Fi or direct links for HD Opus calls and web tunneling.\n• Base Station (Community Server): Nodes with Wi-Fi or mobile uplink can securely relay browser traffic to offline Bluetooth peers (with local cache &amp; AdGuard DNS).\n• Audio Engine: Walkie-Talkie (turn-based PTT) and Full-Duplex Live Calls run on Opus with Echo Cancellation, Noise Suppression, and DTX/FEC.</string>
+	<string name="pulse_pref_mesh_guide_open_docs">Open GitHub Docs</string>
 </resources>

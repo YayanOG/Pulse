@@ -4,6 +4,7 @@ import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
+import java.io.IOException;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -107,5 +108,49 @@ public class AdGuardDnsResolverTest {
 		assertFalse(reply.sinkholed);
 		assertEquals(1, reply.addresses.size());
 		assertEquals("198.35.26.96", reply.addresses.get(0).getHostAddress());
+	}
+
+	@Test
+	public void testRejectsMismatchedTxIdAndMismatchedQuestionDomain() throws Exception {
+		byte[] query = AdGuardDnsResolver.buildDnsQueryPacket(0x1111, "wikipedia.org", 1);
+		ByteArrayOutputStream bos = new ByteArrayOutputStream();
+		DataOutputStream dos = new DataOutputStream(bos);
+		dos.writeShort(0x1111);
+		dos.writeShort(0x8180);
+		dos.writeShort(1);
+		dos.writeShort(1);
+		dos.writeShort(0);
+		dos.writeShort(0);
+		dos.write(query, 12, query.length - 12);
+		dos.writeShort(0xC00C);
+		dos.writeShort(1);
+		dos.writeShort(1);
+		dos.writeInt(300);
+		dos.writeShort(4);
+		dos.write(new byte[]{(byte) 198, 35, 26, 96});
+		byte[] validPkt = bos.toByteArray();
+
+		// Matching txId & host succeeds
+		AdGuardDnsResolver.ParsedDnsReply ok =
+				AdGuardDnsResolver.parseDnsResponsePacket(validPkt, 0x1111, "wikipedia.org");
+		assertEquals(1, ok.addresses.size());
+
+		// Wrong txId must fail
+		boolean txRejected = false;
+		try {
+			AdGuardDnsResolver.parseDnsResponsePacket(validPkt, 0x9999, "wikipedia.org");
+		} catch (IOException expected) {
+			txRejected = true;
+		}
+		assertTrue("Spoofed txId must be rejected", txRejected);
+
+		// Wrong domain in Question must fail
+		boolean domainRejected = false;
+		try {
+			AdGuardDnsResolver.parseDnsResponsePacket(validPkt, 0x1111, "evil.example.com");
+		} catch (IOException expected) {
+			domainRejected = true;
+		}
+		assertTrue("Mismatched Question domain must be rejected", domainRejected);
 	}
 }

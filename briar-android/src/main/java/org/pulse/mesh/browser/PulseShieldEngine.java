@@ -495,13 +495,14 @@ public class PulseShieldEngine {
 			String text = el.text().trim();
 			if (text.length() < 20 && el.tagName().equals("p")) continue;
 			body.append("<").append(el.tagName()).append(">")
-					.append(Jsoup.parse(text).text())
+					.append(escapeHtml(text))
 					.append("</").append(el.tagName()).append(">");
 		}
 		if (body.length() == 0 && doc.body() != null) {
-			body.append("<p>").append(doc.body().text()).append("</p>");
+			body.append("<p>").append(escapeHtml(doc.body().text())).append("</p>");
 		}
 		return "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+				+ "<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; style-src 'unsafe-inline';\">"
 				+ "<meta name='viewport' content='width=device-width,initial-scale=1'>"
 				+ "<style>body{font-family:sans-serif;background:#08111A;color:#E6F1F5;"
 				+ "max-width:720px;margin:0 auto;padding:18px;line-height:1.6;}"
@@ -515,6 +516,10 @@ public class PulseShieldEngine {
 	}
 
 	private static String escapeHtml(String s) {
-		return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+		return s.replace("&", "&amp;")
+				.replace("<", "&lt;")
+				.replace(">", "&gt;")
+				.replace("\"", "&quot;")
+				.replace("'", "&#39;");
 	}
 }

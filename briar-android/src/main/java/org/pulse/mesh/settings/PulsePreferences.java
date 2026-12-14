@@ -26,10 +26,18 @@ public class PulsePreferences {
 	public static final String KEY_BT_MAX_CONCURRENCY = "pulse_pref_bt_max_concurrency";
 	public static final String KEY_BROWSER_CACHE_MB = "pulse_pref_browser_cache_mb";
 	public static final String KEY_OPUS_BITRATE_KBPS = "pulse_pref_opus_bitrate_kbps";
+	public static final String KEY_OPUS_ADAPTIVE_BITRATE = "pulse_pref_opus_adaptive_bitrate";
 	public static final String KEY_OPUS_DTX_FEC = "pulse_pref_opus_dtx_fec";
 	public static final String KEY_WALKIE_SPEAKER_DEFAULT = "pulse_pref_walkie_speaker";
 	public static final String KEY_VIDEO_PROFILE = "pulse_pref_video_profile";
 	public static final String KEY_VIDEO_AUTO_DOWNLOAD = "pulse_pref_video_auto_download";
+	public static final String KEY_BASE_STATION_ACCESS_POLICY = "pulse_pref_base_station_access_policy";
+	public static final String KEY_BASE_STATION_MAX_CLIENTS = "pulse_pref_base_station_max_clients";
+	public static final String KEY_BASE_STATION_MAX_STREAMS_PER_PEER = "pulse_pref_base_station_max_streams_per_peer";
+	public static final String KEY_ADGUARD_FAIL_CLOSED = "pref_key_adguard_fail_closed";
+
+	public static final String ACCESS_POLICY_CONTACTS_ONLY = "contacts_only";
+	public static final String ACCESS_POLICY_OPEN_COMMUNITY = "open_community";
 
 	public static final String PROFILE_AUTO = "auto";
 	public static final String PROFILE_ECO = "eco";
@@ -98,11 +106,11 @@ public class PulsePreferences {
 	}
 
 	public int getBtMaxConcurrentStreams() {
-		return parseIntPref(KEY_BT_MAX_CONCURRENCY, 3, 2, 6);
+		return parseIntPref(KEY_BT_MAX_CONCURRENCY, 5, 2, 8);
 	}
 
 	public void setBtMaxConcurrentStreams(int max) {
-		int clamped = Math.max(2, Math.min(6, max));
+		int clamped = Math.max(2, Math.min(8, max));
 		prefs.edit().putString(KEY_BT_MAX_CONCURRENCY, String.valueOf(clamped)).apply();
 		notifyChanged();
 	}
@@ -118,14 +126,24 @@ public class PulsePreferences {
 	}
 
 	public int getOpusBitrateKbps() {
-		int v = parseIntPref(KEY_OPUS_BITRATE_KBPS, 12, 8, 16);
+		int v = parseIntPref(KEY_OPUS_BITRATE_KBPS, 12, 8, 24);
 		if (v <= 8) return 8;
+		if (v >= 24) return 24;
 		if (v >= 16) return 16;
 		return 12;
 	}
 
 	public void setOpusBitrateKbps(int kbps) {
 		prefs.edit().putString(KEY_OPUS_BITRATE_KBPS, String.valueOf(kbps)).apply();
+		notifyChanged();
+	}
+
+	public boolean isOpusAdaptiveBitrateEnabled() {
+		return prefs.getBoolean(KEY_OPUS_ADAPTIVE_BITRATE, true);
+	}
+
+	public void setOpusAdaptiveBitrateEnabled(boolean enabled) {
+		prefs.edit().putBoolean(KEY_OPUS_ADAPTIVE_BITRATE, enabled).apply();
 		notifyChanged();
 	}
 
@@ -163,6 +181,52 @@ public class PulsePreferences {
 
 	public void setVideoAutoDownload(boolean enabled) {
 		prefs.edit().putBoolean(KEY_VIDEO_AUTO_DOWNLOAD, enabled).apply();
+		notifyChanged();
+	}
+
+	public String getBaseStationAccessPolicy() {
+		String v = prefs.getString(KEY_BASE_STATION_ACCESS_POLICY, ACCESS_POLICY_CONTACTS_ONLY);
+		return ACCESS_POLICY_OPEN_COMMUNITY.equals(v)
+				? ACCESS_POLICY_OPEN_COMMUNITY : ACCESS_POLICY_CONTACTS_ONLY;
+	}
+
+	public boolean isBaseStationContactsOnly() {
+		return ACCESS_POLICY_CONTACTS_ONLY.equals(getBaseStationAccessPolicy());
+	}
+
+	public void setBaseStationAccessPolicy(String policy) {
+		String normalized = ACCESS_POLICY_OPEN_COMMUNITY.equals(policy)
+				? ACCESS_POLICY_OPEN_COMMUNITY : ACCESS_POLICY_CONTACTS_ONLY;
+		prefs.edit().putString(KEY_BASE_STATION_ACCESS_POLICY, normalized).apply();
+		notifyChanged();
+	}
+
+	public int getBaseStationMaxClients() {
+		return parseIntPref(KEY_BASE_STATION_MAX_CLIENTS, 10, 1, 50);
+	}
+
+	public void setBaseStationMaxClients(int maxClients) {
+		int clamped = Math.max(1, Math.min(50, maxClients));
+		prefs.edit().putString(KEY_BASE_STATION_MAX_CLIENTS, String.valueOf(clamped)).apply();
+		notifyChanged();
+	}
+
+	public int getBaseStationMaxStreamsPerPeer() {
+		return parseIntPref(KEY_BASE_STATION_MAX_STREAMS_PER_PEER, 10, 2, 32);
+	}
+
+	public void setBaseStationMaxStreamsPerPeer(int maxStreams) {
+		int clamped = Math.max(2, Math.min(32, maxStreams));
+		prefs.edit().putString(KEY_BASE_STATION_MAX_STREAMS_PER_PEER, String.valueOf(clamped)).apply();
+		notifyChanged();
+	}
+
+	public boolean isAdGuardFailClosed() {
+		return prefs.getBoolean(KEY_ADGUARD_FAIL_CLOSED, true);
+	}
+
+	public void setAdGuardFailClosed(boolean failClosed) {
+		prefs.edit().putBoolean(KEY_ADGUARD_FAIL_CLOSED, failClosed).apply();
 		notifyChanged();
 	}
 

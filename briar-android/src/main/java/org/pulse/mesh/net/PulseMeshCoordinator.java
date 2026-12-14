@@ -54,8 +54,14 @@ import java.io.OutputStream;
 import java.net.Socket;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -82,6 +88,8 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 		PulsePreferences.Listener {
 
 	private static final String TAG = "PulseMesh";
+	private static final long BACKGROUND_ISOLATION_SAFETY_MS = 15_000L;
+	private static final long BRAMBLE_BRIDGE_NEGATIVE_TTL_MS = 30_000L;
 
 	public interface MeshFrameListener {
 		default void onVoiceSignal(PulsePeerNode peer, int streamId, byte[] payload) {
@@ -132,6 +140,10 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 
 	@Nullable
 	private volatile ScheduledFuture<?> delayedUnpauseFuture;
+	@Nullable
+	private volatile ScheduledFuture<?> backgroundIsolationSafetyFuture;
+	private final Map<String, String> brambleUuidToPeerId = new ConcurrentHashMap<>();
+	private final Map<String, Long> brambleUuidNegativeCache = new ConcurrentHashMap<>();
 	private volatile boolean lastBroadcastBaseStation = false;
 	private volatile boolean lastBroadcastShareNet = false;
 	private volatile long lastPingRunMs = 0L;
@@ -258,21 +270,65 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 	private DuplexTransportConnection openBrambleBridgeConnection(String uuid) {
 		Plugin plugin = pluginManager.getPlugin(BluetoothConstants.ID);
 		if (!(plugin instanceof BluetoothPlugin)) return null;
-		java.util.List<PulsePeerNode> peers = new java.util.ArrayList<>(router.getConnectedPeers());
-		peers.sort((a, b) -> Boolean.compare(!a.getLinkType().isBluetooth(), !b.getLinkType().isBluetooth()));
-		for (PulsePeerNode peer : peers) {
+		long now = System.currentTimeMillis();
+		List<PulsePeerNode> candidates = selectBridgeCandidatePeers(
+				uuid, router.getConnectedPeers(), brambleUuidToPeerId.get(uuid),
+				brambleUuidNegativeCache, now);
+		for (PulsePeerNode peer : candidates) {
 			if (!peer.isConnected()) continue;
 			try {
 				Socket sock = peer.openBlindTunnelSocket(
-						PulsePeerNode.BRAMBLE_BRIDGE_HOST_PREFIX + uuid, 1, 5_000);
+						PulsePeerNode.BRAMBLE_BRIDGE_HOST_PREFIX + uuid, 1, 2_500);
+				brambleUuidToPeerId.put(uuid, peer.getPeerId());
+				brambleUuidNegativeCache.remove(peer.getPeerId() + ":" + uuid);
 				Log.i(TAG, "Opened Bramble-over-PulseMesh bridge to peer=" + peer.getPeerId()
 						+ " via " + peer.getLinkType());
 				return new PulseBridgeTransportConnection(plugin, sock, activePulseBridgeSessions);
-			} catch (IOException ignored) {
-				// Remote peer UUID mismatch or busy; try next peer or fallback
+			} catch (IOException e) {
+				String msg = e.getMessage();
+				if (msg != null && msg.contains("No matching local Bramble UUID")) {
+					brambleUuidNegativeCache.put(peer.getPeerId() + ":" + uuid,
+							System.currentTimeMillis() + BRAMBLE_BRIDGE_NEGATIVE_TTL_MS);
+					brambleUuidToPeerId.remove(uuid, peer.getPeerId());
+				}
 			}
 		}
 		return null;
+	}
+
+	public static List<PulsePeerNode> selectBridgeCandidatePeers(String uuid,
+			List<PulsePeerNode> connectedPeers,
+			@Nullable String preferredPeerId,
+			Map<String, Long> negativeCache,
+			long nowMs) {
+		List<PulsePeerNode> preferred = new ArrayList<>();
+		List<PulsePeerNode> others = new ArrayList<>();
+		for (PulsePeerNode p : connectedPeers) {
+			if (!p.isConnected()) continue;
+			if (preferredPeerId != null && preferredPeerId.equals(p.getPeerId())) {
+				preferred.add(p);
+				continue;
+			}
+			Long blockedUntil = negativeCache.get(p.getPeerId() + ":" + uuid);
+			if (blockedUntil != null && blockedUntil > nowMs) {
+				continue;
+			}
+			others.add(p);
+		}
+		others.sort((a, b) -> {
+			int authCmp = Boolean.compare(!a.isIdentityVerified(), !b.isIdentityVerified());
+			if (authCmp != 0) return authCmp;
+			return Boolean.compare(!a.getLinkType().isBluetooth(), !b.getLinkType().isBluetooth());
+		});
+		List<PulsePeerNode> ordered = new ArrayList<>(preferred.size() + others.size());
+		ordered.addAll(preferred);
+		ordered.addAll(others);
+		return ordered;
+	}
+
+	private void clearBridgeNegativeCacheForPeer(String peerId) {
+		String prefix = peerId + ":";
+		brambleUuidNegativeCache.keySet().removeIf(k -> k.startsWith(prefix));
 	}
 
 	public void notifyBrambleBtPermissionsGranted() {
@@ -610,6 +666,11 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 					socket.close();
 					return;
 				}
+				if (hs.identityVerified && linkType == PulsePeerNode.LinkType.BLUETOOTH_CLASSIC
+						&& socket.getRemoteDevice() != null) {
+					bluetoothTransport.registerVerifiedPeerClassicMac(
+							hs.verifiedAuthorHex, socket.getRemoteDevice().getAddress());
+				}
 				PulsePeerNode existing = findPeerById(remoteHello.nodeId);
 				if (existing != null && existing.isConnected()) {
 					// Upgrade BLE L2CAP -> Classic EDR RFCOMM cleanly when Classic connects!
@@ -653,6 +714,7 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 					peer.setAuthenticatedIdentity(hs.verifiedAuthorHex, hs.linkVoiceSessionKey);
 				}
 				router.registerPeer(peer);
+				clearBridgeNegativeCacheForPeer(peer.getPeerId());
 				peer.addDisconnectListener(p -> bluetoothTransport.markDisconnected(remoteKey));
 				peer.startReaderLoop();
 				dtnManager.syncWithPeer(peer);
@@ -660,12 +722,13 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 						"Peer connected via " + linkType);
 				triggerBrambleBridgeSync();
 
-				// If connected via BLE L2CAP and peer sent a Classic BT MAC, upgrade to Classic EDR RFCOMM
+				// If connected via BLE L2CAP, upgrade to Classic EDR RFCOMM via hint, verified MAC, or bonded probe
 				if (linkType == PulsePeerNode.LinkType.BLUETOOTH_BLE
-						&& pulsePreferences.isPreferBluetoothClassicEdr()
-						&& !remoteHello.classicBtAddress.isEmpty()) {
-					bluetoothTransport.upgradePeerToClassicRfcomm(
-							remoteHello.classicBtAddress, remoteHello.nodeId);
+						&& pulsePreferences.isPreferBluetoothClassicEdr()) {
+					bluetoothTransport.tryUpgradeBondedPeerToClassicRfcomm(
+							remoteHello.nodeId,
+							hs.identityVerified ? hs.verifiedAuthorHex : null,
+							remoteHello.classicBtAddress);
 				}
 
 				if ((remoteHello.nodeFlags & FLAG_WIFI_DIRECT_READY) != 0
@@ -734,6 +797,7 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 						peer.setAuthenticatedIdentity(hs.verifiedAuthorHex, hs.linkVoiceSessionKey);
 					}
 					router.registerPeer(peer);
+					clearBridgeNegativeCacheForPeer(peer.getPeerId());
 					peer.startReaderLoop();
 					dtnManager.syncWithPeer(peer);
 				}
@@ -847,9 +911,19 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 	public void onActivityResumed(Activity activity) {
 		if (activity instanceof AddNearbyContactActivity
 				|| activity instanceof ConnectViaBluetoothActivity) {
+			ScheduledFuture<?> safety = backgroundIsolationSafetyFuture;
+			if (safety != null) {
+				safety.cancel(false);
+				backgroundIsolationSafetyFuture = null;
+			}
 			nearbyActivityActive.set(true);
 			enterBriarHandshakeIsolation();
 		} else if (activity instanceof NavDrawerActivity) {
+			ScheduledFuture<?> safety = backgroundIsolationSafetyFuture;
+			if (safety != null) {
+				safety.cancel(false);
+				backgroundIsolationSafetyFuture = null;
+			}
 			nearbyActivityActive.set(false);
 			exitBriarHandshakeIsolationSoon(0L);
 			if (started.get()) {
@@ -868,9 +942,21 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 	public void onActivityStopped(Activity activity) {
 		if (activity instanceof AddNearbyContactActivity
 				|| activity instanceof ConnectViaBluetoothActivity) {
+			ScheduledFuture<?> prevSafety = backgroundIsolationSafetyFuture;
+			if (prevSafety != null) {
+				prevSafety.cancel(false);
+				backgroundIsolationSafetyFuture = null;
+			}
 			if (activity.isFinishing()) {
 				nearbyActivityActive.set(false);
 				exitBriarHandshakeIsolationSoon(5_000L);
+			} else {
+				backgroundIsolationSafetyFuture = keepaliveScheduler.schedule(() -> {
+					if (started.get() && nearbyActivityActive.compareAndSet(true, false)) {
+						Log.i(TAG, "Background safety timer expired: releasing Briar BT/Wi-Fi isolation");
+						exitBriarHandshakeIsolationSoon(0L);
+					}
+				}, BACKGROUND_ISOLATION_SAFETY_MS, TimeUnit.MILLISECONDS);
 			}
 		}
 	}
@@ -889,8 +975,70 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 	}
 
 	@Override
+	public boolean canPeerRelay(PulsePeerNode peer) {
+		if (!communityServerManager.canRelayForPeer(peer.getPeerId())) {
+			return false;
+		}
+		if (!pulsePreferences.isBaseStationContactsOnly()) {
+			return true;
+		}
+		return isPeerAuthorizedForBaseStation(
+				true,
+				peer.isIdentityVerified(),
+				peer.getVerifiedAuthorHex(),
+				loadKnownContactAuthorHexes());
+	}
+
+	public static boolean isPeerAuthorizedForBaseStation(boolean contactsOnly,
+			boolean peerVerified, @Nullable String verifiedAuthorHex,
+			Set<String> knownContactAuthorHexes) {
+		if (!contactsOnly) return true;
+		if (!peerVerified || verifiedAuthorHex == null || verifiedAuthorHex.isEmpty()) {
+			return false;
+		}
+		return knownContactAuthorHexes.contains(verifiedAuthorHex.toLowerCase(Locale.US));
+	}
+
+	private Set<String> loadKnownContactAuthorHexes() {
+		Set<String> set = new HashSet<>();
+		try {
+			for (Contact c : contactManager.getContacts()) {
+				set.add(toHexBytes(c.getAuthor().getId().getBytes()).toLowerCase(Locale.US));
+			}
+		} catch (Exception ignored) {
+		}
+		return set;
+	}
+
+	@Override
+	public int getMaxRelayStreamsPerPeer() {
+		return pulsePreferences.getBaseStationMaxStreamsPerPeer();
+	}
+
+	@Nullable
+	@Override
+	public TokenBucketRateLimiter getPeerRateLimiter(String peerId) {
+		return communityServerManager.getPeerRateLimiter(peerId);
+	}
+
+	@Override
 	public void recordRelayedBytes(long bytes) {
 		communityServerManager.recordRelayedBytes(bytes);
+	}
+
+	@Override
+	public void recordPeerRelayedBytes(String peerId, long bytes) {
+		communityServerManager.recordPeerRelayedBytes(peerId, bytes);
+	}
+
+	@Override
+	public void onPeerRelaySessionOpened(String peerId) {
+		communityServerManager.onPeerRelaySessionOpened(peerId);
+	}
+
+	@Override
+	public void onPeerRelaySessionClosed(String peerId, int remainingStreams) {
+		communityServerManager.onPeerRelaySessionClosed(peerId, remainingStreams);
 	}
 
 	@Override
@@ -967,6 +1115,8 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 				new PulseBridgeTransportConnection(btPlugin, socket, activePulseBridgeSessions);
 		boolean accepted = btPlugin.acceptBridgeConnection(uuid, conn);
 		if (accepted) {
+			brambleUuidToPeerId.put(uuid, peer.getPeerId());
+			brambleUuidNegativeCache.remove(peer.getPeerId() + ":" + uuid);
 			Log.i(TAG, "Accepted Bramble-over-PulseMesh bridge from peer=" + peer.getPeerId()
 					+ " via " + peer.getLinkType());
 		} else {

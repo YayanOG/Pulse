@@ -88,6 +88,8 @@ public class PulseBluetoothTransport {
 	private static final long LOW_POWER_SCAN_ON_MS = 5_000L;
 	private static final long LOW_POWER_SCAN_OFF_MS = 35_000L;
 	private static final long MIN_SCAN_RESTART_GAP_MS = 6_500L;
+	private static final long BLE_FOLLOWER_FALLBACK_DELAY_MS = 3_000L;
+	private static final String ANDROID_DUMMY_BT_MAC = "02:00:00:00:00:00";
 
 	public interface SocketHandler {
 		void onBluetoothStreamConnected(String remoteKey, BluetoothSocket socket,
@@ -115,8 +117,10 @@ public class PulseBluetoothTransport {
 	private volatile long lastScanStartMs = 0L;
 
 	private final Set<String> activeConnections = Collections.newSetFromMap(new ConcurrentHashMap<>());
+	private final Set<String> pendingBleFallbacks = Collections.newSetFromMap(new ConcurrentHashMap<>());
 	private final Map<String, Long> nextAllowedAttemptMs = new ConcurrentHashMap<>();
 	private final Map<String, Integer> consecutiveFailures = new ConcurrentHashMap<>();
+	private final Map<String, String> authorToClassicMac = new ConcurrentHashMap<>();
 
 	private final Object adapterWaitLock = new Object();
 
@@ -271,9 +275,47 @@ public class PulseBluetoothTransport {
 		return pausedForBriar.get();
 	}
 
+	public void registerVerifiedPeerClassicMac(@Nullable String authorIdHex, @Nullable String mac) {
+		if (authorIdHex == null || authorIdHex.isEmpty() || !isUsableClassicMac(mac)) return;
+		authorToClassicMac.put(authorIdHex.toLowerCase(java.util.Locale.US), mac);
+	}
+
+	@Nullable
+	public String getClassicMacForAuthor(@Nullable String authorIdHex) {
+		if (authorIdHex == null || authorIdHex.isEmpty()) return null;
+		return authorToClassicMac.get(authorIdHex.toLowerCase(java.util.Locale.US));
+	}
+
+	public void tryUpgradeBondedPeerToClassicRfcomm(String peerNodeId,
+			@Nullable String verifiedAuthorHex, @Nullable String hintedMac) {
+		if (!running.get() || pausedForBriar.get() || !preferClassicEdr.get()) return;
+		if (isUsableClassicMac(hintedMac)) {
+			upgradePeerToClassicRfcomm(hintedMac, peerNodeId);
+			return;
+		}
+		String cachedMac = getClassicMacForAuthor(verifiedAuthorHex);
+		if (isUsableClassicMac(cachedMac)) {
+			upgradePeerToClassicRfcomm(cachedMac, peerNodeId);
+			return;
+		}
+		if (hasConnectPermission()) {
+			probeBondedPhonesNow();
+		}
+	}
+
+	static boolean isUsableClassicMac(@Nullable String addr) {
+		return addr != null && !addr.isEmpty()
+				&& !ANDROID_DUMMY_BT_MAC.equalsIgnoreCase(addr)
+				&& BluetoothAdapter.checkBluetoothAddress(addr);
+	}
+
+	public static boolean shouldInitiateBleImmediately(int localHash, int remoteHash) {
+		return localHash < remoteHash;
+	}
+
 	public void upgradePeerToClassicRfcomm(String btAddress, String peerKey) {
 		if (!running.get() || pausedForBriar.get() || !preferClassicEdr.get()) return;
-		if (!hasConnectPermission() || !BluetoothAdapter.checkBluetoothAddress(btAddress)) return;
+		if (!hasConnectPermission() || !isUsableClassicMac(btAddress)) return;
 		BluetoothAdapter adapter = getAdapter();
 		if (!isAdapterOn(adapter)) return;
 		String classicKey = "rfcomm:" + btAddress;
@@ -300,6 +342,7 @@ public class PulseBluetoothTransport {
 		closeQuietly(rfcommServerSocket);
 		closeQuietly(l2capServerSocket);
 		activeConnections.clear();
+		pendingBleFallbacks.clear();
 		scheduler.shutdownNow();
 		connectExecutor.shutdownNow();
 		serverExecutor.shutdownNow();
@@ -339,8 +382,7 @@ public class PulseBluetoothTransport {
 		BluetoothAdapter adapter = getAdapter();
 		if (!isAdapterOn(adapter) || !hasConnectPermission()) return null;
 		String addr = AndroidUtils.getBluetoothAddress(app, adapter);
-		return (addr != null && !addr.isEmpty() && BluetoothAdapter.checkBluetoothAddress(addr))
-				? addr : null;
+		return isUsableClassicMac(addr) ? addr : null;
 	}
 
 	@Nullable
@@ -826,7 +868,21 @@ public class PulseBluetoothTransport {
 				}
 			}
 			if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && remotePsm > 0) {
-				scheduleBleL2capConnect(dev, remotePsm, peerKey, remoteHash);
+				if (shouldInitiateBleImmediately(localNodeHash, remoteHash)) {
+					scheduleBleL2capConnect(dev, remotePsm, peerKey, remoteHash);
+				} else if (pendingBleFallbacks.add(peerKey)) {
+					scheduler.schedule(() -> {
+						pendingBleFallbacks.remove(peerKey);
+						if (!running.get() || pausedForBriar.get() || yieldedForBrambleSync.get()) {
+							return;
+						}
+						if (handler.isNodeHashConnected(remoteHash)
+								|| handler.getConnectedMeshPeerCount() >= MAX_BT_MESH_PEERS) {
+							return;
+						}
+						scheduleBleL2capConnect(dev, remotePsm, peerKey, remoteHash);
+					}, BLE_FOLLOWER_FALLBACK_DELAY_MS, TimeUnit.MILLISECONDS);
+				}
 			} else if (hasConnectPermission()) {
 				try {
 					if (dev.getType() != BluetoothDevice.DEVICE_TYPE_LE) {
