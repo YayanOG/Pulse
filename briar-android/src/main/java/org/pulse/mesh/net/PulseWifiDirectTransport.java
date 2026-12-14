@@ -7,8 +7,13 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.net.nsd.NsdManager;
+import android.net.nsd.NsdServiceInfo;
 import android.net.wifi.WifiManager;
-import android.net.wifi.p2p.WifiP2pConfig;
 import android.net.wifi.p2p.WifiP2pDevice;
 import android.net.wifi.p2p.WifiP2pInfo;
 import android.net.wifi.p2p.WifiP2pManager;
@@ -19,13 +24,17 @@ import android.os.Looper;
 import android.util.Log;
 
 import org.briarproject.bramble.util.AndroidUtils;
+import org.briarproject.briar.BuildConfig;
+import org.pulse.mesh.diagnostics.PulseDiagnosticsStore;
 
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Collections;
 import java.util.HashMap;
@@ -43,10 +52,10 @@ import javax.annotation.Nullable;
 import androidx.core.content.ContextCompat;
 
 /**
- * Automatic Wi-Fi Direct ("Modo Turbo Automático") transport.
- * Synchronously binds the local TCP server socket before registering the DNS-SD
- * service (_pulsemesh._tcp) so the advertised port is always valid (>0), tracks
- * WIFI_P2P_CONNECTION_CHANGED_ACTION broadcasts, and establishes direct P2P TCP links.
+ * Automatic Wi-Fi Direct + zero-popup AOSP NsdManager LAN TCP transport.
+ * Synchronously binds the local TCP server socket before registering DNS-SD (_pulsemesh._tcp),
+ * recovers cleanly across Wi-Fi toggles and OEM P2P channel disconnects, and avoids intrusive
+ * system Wi-Fi Direct confirmation popups when peers are already reachable on local LAN.
  */
 @SuppressLint("MissingPermission")
 public class PulseWifiDirectTransport {
@@ -54,9 +63,10 @@ public class PulseWifiDirectTransport {
 	private static final String TAG = "PulseWifiP2P";
 	private static final String SERVICE_INSTANCE = "PulseMeshTurbo";
 	private static final String SERVICE_TYPE = "_pulsemesh._tcp";
+	private static final String NSD_SERVICE_TYPE = "_pulsemesh._tcp.";
 
 	public interface TunnelAcceptedListener {
-		void onWifiDirectSocketAccepted(Socket socket, String authToken);
+		void onWifiSocketAccepted(Socket socket, String authToken, PulsePeerNode.LinkType linkType);
 	}
 
 	private static final class DiscoveredP2pPeer {
@@ -79,6 +89,8 @@ public class PulseWifiDirectTransport {
 	private final AtomicBoolean running = new AtomicBoolean(false);
 	private final AtomicBoolean pausedForBriar = new AtomicBoolean(false);
 	private final AtomicBoolean p2pInitialized = new AtomicBoolean(false);
+	private final AtomicBoolean nsdRegistered = new AtomicBoolean(false);
+	private final AtomicBoolean nsdDiscovering = new AtomicBoolean(false);
 	private volatile PulseBatteryManager.PowerTier powerTier =
 			PulseBatteryManager.PowerTier.LOW_POWER_BACKGROUND;
 	private final ExecutorService executor = new ThreadPoolExecutor(
@@ -99,6 +111,14 @@ public class PulseWifiDirectTransport {
 	private volatile WifiP2pManager p2pManager;
 	@Nullable
 	private volatile WifiP2pManager.Channel channel;
+	@Nullable
+	private volatile NsdManager nsdManager;
+	@Nullable
+	private volatile NsdManager.RegistrationListener nsdRegListener;
+	@Nullable
+	private volatile NsdManager.DiscoveryListener nsdDiscListener;
+	@Nullable
+	private volatile ConnectivityManager.NetworkCallback wifiCallback;
 	@Nullable
 	private volatile ServerSocket serverSocket;
 	@Nullable
@@ -152,17 +172,26 @@ public class PulseWifiDirectTransport {
 				== PackageManager.PERMISSION_GRANTED;
 	}
 
+	public String getStatusSummary() {
+		return "wifiOn=" + isWifiHardwareEnabled() + ", p2pPerm=" + hasP2pPermission()
+				+ ", tcpPort=" + listeningPort + ", nsdReg=" + nsdRegistered.get()
+				+ ", p2pInit=" + p2pInitialized.get();
+	}
+
 	public void start(int initialFlags) {
 		this.advertisedFlags = initialFlags;
 		if (!running.compareAndSet(false, true)) {
 			ensureActive(initialFlags);
 			return;
 		}
-		// Bind TCP listener synchronously FIRST so listeningPort > 0 before DNS-SD registration!
 		bindServerSocketSync();
 		registerP2pReceiver();
-		if (!pausedForBriar.get() && shouldRunP2pDiscovery()) {
-			initOrRefreshWifiP2p(true);
+		registerWifiConnectivityCallback();
+		if (!pausedForBriar.get()) {
+			startOrRefreshNsd();
+			if (shouldRunP2pDiscovery()) {
+				initOrRefreshWifiP2p(true);
+			}
 		}
 	}
 
@@ -172,6 +201,11 @@ public class PulseWifiDirectTransport {
 		if (!running.get() || pausedForBriar.get()) return;
 		if (serverSocket == null || serverSocket.isClosed()) {
 			bindServerSocketSync();
+		}
+		if (isWifiHardwareEnabled()) {
+			if (!nsdRegistered.get() || !nsdDiscovering.get()) {
+				startOrRefreshNsd();
+			}
 		}
 		if (shouldRunP2pDiscovery() && (!p2pInitialized.get() || flagsChanged)) {
 			initOrRefreshWifiP2p(flagsChanged);
@@ -185,22 +219,22 @@ public class PulseWifiDirectTransport {
 		if (shouldRunP2pDiscovery() && !p2pInitialized.get()) {
 			initOrRefreshWifiP2p(false);
 		}
+		if (isWifiHardwareEnabled() && (!nsdRegistered.get() || !nsdDiscovering.get())) {
+			startOrRefreshNsd();
+		}
 	}
 
 	public void setPausedForBriarHandshake(boolean paused) {
 		boolean changed = pausedForBriar.getAndSet(paused) != paused;
 		if (!changed) return;
 		if (paused) {
-			try {
-				if (p2pManager != null && channel != null && hasP2pPermission()) {
-					p2pManager.clearServiceRequests(channel, null);
-					p2pManager.stopPeerDiscovery(channel, null);
-				}
-			} catch (Exception ignored) {
+			stopWifiP2pDiscovery();
+			stopNsd();
+		} else if (running.get()) {
+			startOrRefreshNsd();
+			if (shouldRunP2pDiscovery()) {
+				initOrRefreshWifiP2p(false);
 			}
-			p2pInitialized.set(false);
-		} else if (running.get() && shouldRunP2pDiscovery()) {
-			initOrRefreshWifiP2p(false);
 		}
 	}
 
@@ -213,19 +247,26 @@ public class PulseWifiDirectTransport {
 	public void stop() {
 		if (!running.compareAndSet(true, false)) return;
 		unregisterP2pReceiver();
+		unregisterWifiConnectivityCallback();
+		stopNsd();
+		stopWifiP2pDiscovery();
 		try {
 			if (serverSocket != null) serverSocket.close();
 		} catch (IOException ignored) {
 		}
+		executor.shutdownNow();
+	}
+
+	private void stopWifiP2pDiscovery() {
 		try {
 			if (p2pManager != null && channel != null && hasP2pPermission()) {
 				p2pManager.clearLocalServices(channel, null);
 				p2pManager.clearServiceRequests(channel, null);
+				p2pManager.stopPeerDiscovery(channel, null);
 			}
 		} catch (Exception ignored) {
 		}
 		p2pInitialized.set(false);
-		executor.shutdownNow();
 	}
 
 	private synchronized void bindServerSocketSync() {
@@ -233,7 +274,7 @@ public class PulseWifiDirectTransport {
 		try {
 			serverSocket = new ServerSocket(0);
 			listeningPort = serverSocket.getLocalPort();
-			Log.i(TAG, "Pulse Wi-Fi Direct TCP Turbo server listening on port " + listeningPort);
+			Log.i(TAG, "Pulse Wi-Fi Direct/LAN TCP server listening on port " + listeningPort);
 			executor.execute(() -> {
 				while (running.get() && serverSocket != null && !serverSocket.isClosed()) {
 					try {
@@ -251,7 +292,220 @@ public class PulseWifiDirectTransport {
 				}
 			});
 		} catch (IOException e) {
-			Log.w(TAG, "Failed to bind Wi-Fi Direct TCP server: " + e.getMessage());
+			Log.w(TAG, "Failed to bind Wi-Fi TCP server: " + e.getMessage());
+		}
+	}
+
+	private void registerWifiConnectivityCallback() {
+		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return;
+		try {
+			ConnectivityManager cm = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
+			if (cm == null) return;
+			NetworkRequest req = new NetworkRequest.Builder()
+					.addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+					.build();
+			wifiCallback = new ConnectivityManager.NetworkCallback() {
+				@Override
+				public void onAvailable(Network network) {
+					if (!running.get() || pausedForBriar.get()) return;
+					PulseDiagnosticsStore.recordEvent(app, "WIFI", "Wi-Fi network available");
+					executor.execute(() -> {
+						startOrRefreshNsd();
+						if (shouldRunP2pDiscovery()) initOrRefreshWifiP2p(false);
+					});
+				}
+
+				@Override
+				public void onLost(Network network) {
+					PulseDiagnosticsStore.recordEvent(app, "WIFI", "Wi-Fi network lost");
+					executor.execute(() -> {
+						stopNsd();
+						groupOwnerAddress = null;
+						activeP2pTargets.clear();
+					});
+				}
+			};
+			cm.registerNetworkCallback(req, wifiCallback);
+		} catch (Exception ignored) {
+		}
+	}
+
+	private void unregisterWifiConnectivityCallback() {
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && wifiCallback != null) {
+			try {
+				ConnectivityManager cm = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
+				if (cm != null) cm.unregisterNetworkCallback(wifiCallback);
+			} catch (Exception ignored) {
+			}
+			wifiCallback = null;
+		}
+	}
+
+	private synchronized void startOrRefreshNsd() {
+		if (!running.get() || pausedForBriar.get() || !isWifiHardwareEnabled() || listeningPort <= 0) {
+			return;
+		}
+		try {
+			if (nsdManager == null) {
+				nsdManager = (NsdManager) app.getSystemService(Context.NSD_SERVICE);
+			}
+			if (nsdManager == null) return;
+
+			if (!nsdRegistered.get()) {
+				NsdServiceInfo info = new NsdServiceInfo();
+				info.setServiceName("Pulse-" + localNodeId);
+				info.setServiceType(NSD_SERVICE_TYPE);
+				info.setPort(listeningPort);
+				info.setAttribute("node", localNodeId);
+				info.setAttribute("tok", localAuthToken);
+				info.setAttribute("flags", String.valueOf(advertisedFlags));
+
+				nsdRegListener = new NsdManager.RegistrationListener() {
+					@Override
+					public void onServiceRegistered(NsdServiceInfo serviceInfo) {
+						nsdRegistered.set(true);
+						if (BuildConfig.DEBUG) {
+							Log.i(TAG, "NSD LAN registered port=" + listeningPort);
+						}
+					}
+
+					@Override
+					public void onRegistrationFailed(NsdServiceInfo serviceInfo, int errorCode) {
+						nsdRegistered.set(false);
+					}
+
+					@Override
+					public void onServiceUnregistered(NsdServiceInfo serviceInfo) {
+						nsdRegistered.set(false);
+					}
+
+					@Override
+					public void onUnregistrationFailed(NsdServiceInfo serviceInfo, int errorCode) {
+						nsdRegistered.set(false);
+					}
+				};
+				nsdManager.registerService(info, NsdManager.PROTOCOL_DNS_SD, nsdRegListener);
+			}
+
+			if (!nsdDiscovering.get()) {
+				nsdDiscListener = new NsdManager.DiscoveryListener() {
+					@Override
+					public void onDiscoveryStarted(String regType) {
+						nsdDiscovering.set(true);
+					}
+
+					@Override
+					public void onServiceFound(NsdServiceInfo service) {
+						if (!running.get() || pausedForBriar.get()) return;
+						String name = service.getServiceName();
+						if (name == null || name.equals("Pulse-" + localNodeId)) return;
+						if (!name.startsWith("Pulse-")) return;
+						NsdManager mgr = nsdManager;
+						if (mgr == null) return;
+						try {
+							mgr.resolveService(service, new NsdManager.ResolveListener() {
+								@Override
+								public void onResolveFailed(NsdServiceInfo serviceInfo, int errorCode) {
+								}
+
+								@Override
+								public void onServiceResolved(NsdServiceInfo resolved) {
+									handleResolvedNsdPeer(resolved);
+								}
+							});
+						} catch (Exception ignored) {
+						}
+					}
+
+					@Override
+					public void onServiceLost(NsdServiceInfo service) {
+					}
+
+					@Override
+					public void onDiscoveryStopped(String serviceType) {
+						nsdDiscovering.set(false);
+					}
+
+					@Override
+					public void onStartDiscoveryFailed(String serviceType, int errorCode) {
+						nsdDiscovering.set(false);
+					}
+
+					@Override
+					public void onStopDiscoveryFailed(String serviceType, int errorCode) {
+						nsdDiscovering.set(false);
+					}
+				};
+				nsdManager.discoverServices(NSD_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, nsdDiscListener);
+			}
+		} catch (Exception e) {
+			Log.w(TAG, "NSD LAN setup warning: " + e.getMessage());
+		}
+	}
+
+	private void handleResolvedNsdPeer(NsdServiceInfo resolved) {
+		if (!running.get() || pausedForBriar.get()) return;
+		InetAddress hostAddr = resolved.getHost();
+		int port = resolved.getPort();
+		if (hostAddr == null || port <= 0) return;
+		Map<String, byte[]> attrs = resolved.getAttributes();
+		String nid = attrString(attrs, "node");
+		String tok = attrString(attrs, "tok");
+		if (nid == null || nid.isEmpty() || localNodeId.equals(nid) || tok == null || tok.isEmpty()) {
+			return;
+		}
+		String host = hostAddr.getHostAddress();
+		if (host == null || host.isEmpty()) return;
+		// Deterministic initiator avoids simultaneous LAN TCP races
+		if (localNodeId.compareTo(nid) >= 0) return;
+
+		String targetKey = "lan:" + host + ":" + port;
+		long now = System.currentTimeMillis();
+		Long nextAllowed = p2pConnectCooldown.get(targetKey);
+		if (nextAllowed != null && now < nextAllowed) return;
+		if (!activeP2pTargets.add(targetKey)) return;
+		p2pConnectCooldown.put(targetKey, now + 8_000L);
+
+		executor.execute(() -> {
+			try {
+				Socket s = connectToPeerDirect(host, port, tok);
+				if (s != null) {
+					Log.i(TAG, "Connected zero-popup Wi-Fi LAN mesh peer at "
+							+ PulseDiagnosticsStore.sanitize(host) + ":" + port);
+					PulseDiagnosticsStore.recordEvent(app, "WIFI", "Connected LAN peer");
+					listener.onWifiSocketAccepted(s, tok, PulsePeerNode.LinkType.WIFI_LAN);
+				}
+			} finally {
+				activeP2pTargets.remove(targetKey);
+			}
+		});
+	}
+
+	@Nullable
+	private static String attrString(@Nullable Map<String, byte[]> attrs, String key) {
+		if (attrs == null) return null;
+		byte[] val = attrs.get(key);
+		return val != null ? new String(val, StandardCharsets.UTF_8) : null;
+	}
+
+	private synchronized void stopNsd() {
+		NsdManager mgr = nsdManager;
+		if (mgr == null) return;
+		if (nsdRegListener != null) {
+			try {
+				mgr.unregisterService(nsdRegListener);
+			} catch (Exception ignored) {
+			}
+			nsdRegListener = null;
+			nsdRegistered.set(false);
+		}
+		if (nsdDiscListener != null) {
+			try {
+				mgr.stopServiceDiscovery(nsdDiscListener);
+			} catch (Exception ignored) {
+			}
+			nsdDiscListener = null;
+			nsdDiscovering.set(false);
 		}
 	}
 
@@ -260,14 +514,36 @@ public class PulseWifiDirectTransport {
 			p2pReceiver = new BroadcastReceiver() {
 				@Override
 				public void onReceive(Context context, Intent intent) {
-					if (!running.get()) return;
+					if (!running.get() || intent == null) return;
 					String action = intent.getAction();
 					if (WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION.equals(action)) {
 						requestConnectionInfoAndConnectIfClient();
 					} else if (WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION.equals(action)) {
 						int state = intent.getIntExtra(WifiP2pManager.EXTRA_WIFI_STATE, -1);
 						if (state == WifiP2pManager.WIFI_P2P_STATE_ENABLED) {
-							initOrRefreshWifiP2p(false);
+							if (!pausedForBriar.get()) {
+								startOrRefreshNsd();
+								if (shouldRunP2pDiscovery()) initOrRefreshWifiP2p(false);
+							}
+						} else if (state == WifiP2pManager.WIFI_P2P_STATE_DISABLED) {
+							p2pInitialized.set(false);
+							groupOwnerAddress = null;
+							discoveredPeers.clear();
+							activeP2pTargets.clear();
+						}
+					} else if (WifiManager.WIFI_STATE_CHANGED_ACTION.equals(action)) {
+						int wState = intent.getIntExtra(WifiManager.EXTRA_WIFI_STATE, WifiManager.WIFI_STATE_UNKNOWN);
+						if (wState == WifiManager.WIFI_STATE_ENABLED) {
+							if (!pausedForBriar.get()) {
+								startOrRefreshNsd();
+								if (shouldRunP2pDiscovery()) initOrRefreshWifiP2p(false);
+							}
+						} else if (wState == WifiManager.WIFI_STATE_DISABLED) {
+							stopNsd();
+							p2pInitialized.set(false);
+							groupOwnerAddress = null;
+							discoveredPeers.clear();
+							activeP2pTargets.clear();
 						}
 					}
 				}
@@ -275,7 +551,8 @@ public class PulseWifiDirectTransport {
 			IntentFilter f = new IntentFilter();
 			f.addAction(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION);
 			f.addAction(WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION);
-			AndroidUtils.registerReceiver(app, p2pReceiver, f, true);
+			f.addAction(WifiManager.WIFI_STATE_CHANGED_ACTION);
+			AndroidUtils.registerReceiver(app, p2pReceiver, f, false);
 		} catch (Exception ignored) {
 		}
 	}
@@ -305,9 +582,15 @@ public class PulseWifiDirectTransport {
 			}
 			dos.writeBoolean(true);
 			dos.flush();
-			Log.i(TAG, "Accepted authenticated Wi-Fi Direct Turbo socket from "
-					+ s.getRemoteSocketAddress());
-			listener.onWifiDirectSocketAccepted(s, token);
+			boolean isP2pGo = groupOwnerAddress != null
+					&& s.getLocalAddress() != null
+					&& groupOwnerAddress.equals(s.getLocalAddress().getHostAddress());
+			PulsePeerNode.LinkType type = isP2pGo
+					? PulsePeerNode.LinkType.WIFI_DIRECT
+					: PulsePeerNode.LinkType.WIFI_LAN;
+			Log.i(TAG, "Accepted authenticated Wi-Fi (" + type + ") socket from "
+					+ PulseDiagnosticsStore.sanitize(String.valueOf(s.getRemoteSocketAddress())));
+			listener.onWifiSocketAccepted(s, token, type);
 		} catch (IOException e) {
 			try {
 				s.close();
@@ -331,7 +614,10 @@ public class PulseWifiDirectTransport {
 			dos.flush();
 			DataInputStream dis = new DataInputStream(s.getInputStream());
 			if (dis.readBoolean()) {
-				Log.i(TAG, "Connected outgoing Wi-Fi Direct Turbo socket to " + host + ":" + port);
+				if (BuildConfig.DEBUG) {
+					Log.i(TAG, "Connected outgoing Wi-Fi socket to "
+							+ PulseDiagnosticsStore.sanitize(host) + ":" + port);
+				}
 				return s;
 			}
 			s.close();
@@ -348,7 +634,11 @@ public class PulseWifiDirectTransport {
 			}
 			if (p2pManager == null) return;
 			if (channel == null) {
-				channel = p2pManager.initialize(app, Looper.getMainLooper(), null);
+				channel = p2pManager.initialize(app, Looper.getMainLooper(), () -> {
+					Log.w(TAG, "Wi-Fi Direct channel disconnected — resetting for clean recovery");
+					channel = null;
+					p2pInitialized.set(false);
+				});
 			}
 			if (channel == null) return;
 
@@ -398,9 +688,11 @@ public class PulseWifiDirectTransport {
 
 			p2pManager.setDnsSdResponseListeners(channel,
 					(instanceName, registrationType, srcDevice) -> {
-						if (SERVICE_INSTANCE.equalsIgnoreCase(instanceName) && srcDevice != null) {
-							Log.i(TAG, "Discovered Wi-Fi Direct Pulse peer: "
-									+ srcDevice.deviceName + " (" + srcDevice.deviceAddress + ")");
+						if (BuildConfig.DEBUG
+								&& SERVICE_INSTANCE.equalsIgnoreCase(instanceName)
+								&& srcDevice != null) {
+							Log.i(TAG, "Discovered Wi-Fi Direct Pulse peer ("
+									+ PulseDiagnosticsStore.sanitize(srcDevice.deviceAddress) + ")");
 						}
 					},
 					(fullDomainName, recordMap, srcDevice) -> {
@@ -409,15 +701,9 @@ public class PulseWifiDirectTransport {
 							int p = parseIntSafe(recordMap.get("port"), 0);
 							String tok = recordMap.get("tok");
 							String nid = recordMap.get("node");
-							Log.i(TAG, "Wi-Fi Direct TXT record from " + srcDevice.deviceAddress
-									+ ": port=" + p + " node=" + nid + " flags=" + recordMap.get("flags"));
 							if (p > 0 && tok != null && nid != null && !localNodeId.equals(nid)) {
 								discoveredPeers.put(srcDevice.deviceAddress,
 										new DiscoveredP2pPeer(srcDevice.deviceAddress, p, tok, nid));
-								// Deterministic initiator avoids simultaneous P2P connect collision
-								if (localNodeId.compareTo(nid) < 0) {
-									connectP2pDevice(srcDevice);
-								}
 							}
 						}
 					});
@@ -441,45 +727,31 @@ public class PulseWifiDirectTransport {
 
 	private void startDnsSdDiscovery() {
 		if (p2pManager == null || channel == null || !hasP2pPermission()) return;
-		p2pManager.addServiceRequest(channel, WifiP2pDnsSdServiceRequest.newInstance(),
-				new WifiP2pManager.ActionListener() {
-					@Override
-					public void onSuccess() {
-						p2pManager.discoverServices(channel, new WifiP2pManager.ActionListener() {
-							@Override
-							public void onSuccess() {
-								Log.i(TAG, "Wi-Fi Direct DNS-SD service discovery started");
-							}
-
-							@Override
-							public void onFailure(int reason) {
-								Log.w(TAG, "Wi-Fi Direct discoverServices failed reason=" + reason);
-							}
-						});
-					}
-
-					@Override
-					public void onFailure(int reason) {
-					}
-				});
-	}
-
-	private void connectP2pDevice(WifiP2pDevice device) {
-		if (p2pManager == null || channel == null || !hasP2pPermission()) return;
 		try {
-			WifiP2pConfig config = new WifiP2pConfig();
-			config.deviceAddress = device.deviceAddress;
-			p2pManager.connect(channel, config, new WifiP2pManager.ActionListener() {
-				@Override
-				public void onSuccess() {
-					Log.i(TAG, "Wi-Fi Direct P2P group negotiation initiated with " + device.deviceAddress);
-				}
+			p2pManager.addServiceRequest(channel, WifiP2pDnsSdServiceRequest.newInstance(),
+					new WifiP2pManager.ActionListener() {
+						@Override
+						public void onSuccess() {
+							try {
+								p2pManager.discoverServices(channel, new WifiP2pManager.ActionListener() {
+									@Override
+									public void onSuccess() {
+										Log.i(TAG, "Wi-Fi Direct DNS-SD service discovery started");
+									}
 
-				@Override
-				public void onFailure(int reason) {
-					Log.w(TAG, "Wi-Fi Direct P2P connect failed reason=" + reason);
-				}
-			});
+									@Override
+									public void onFailure(int reason) {
+										Log.w(TAG, "Wi-Fi Direct discoverServices failed reason=" + reason);
+									}
+								});
+							} catch (Exception ignored) {
+							}
+						}
+
+						@Override
+						public void onFailure(int reason) {
+						}
+					});
 		} catch (Exception ignored) {
 		}
 	}
@@ -492,7 +764,7 @@ public class PulseWifiDirectTransport {
 					String goHost = info.groupOwnerAddress.getHostAddress();
 					groupOwnerAddress = goHost;
 					Log.i(TAG, "Wi-Fi Direct P2P group formed! isGroupOwner=" + info.isGroupOwner
-							+ " groupOwnerAddress=" + goHost);
+							+ " groupOwnerAddress=" + PulseDiagnosticsStore.sanitize(goHost));
 					if (!info.isGroupOwner && goHost != null) {
 						long now = System.currentTimeMillis();
 						for (DiscoveredP2pPeer peer : discoveredPeers.values()) {
@@ -505,7 +777,8 @@ public class PulseWifiDirectTransport {
 								try {
 									Socket s = connectToPeerDirect(goHost, peer.port, peer.token);
 									if (s != null) {
-										listener.onWifiDirectSocketAccepted(s, peer.token);
+										listener.onWifiSocketAccepted(
+												s, peer.token, PulsePeerNode.LinkType.WIFI_DIRECT);
 									}
 								} finally {
 									activeP2pTargets.remove(targetKey);

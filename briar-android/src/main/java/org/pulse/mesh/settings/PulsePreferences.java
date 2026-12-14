@@ -30,7 +30,6 @@ public class PulsePreferences {
 	public static final String KEY_OPUS_DTX_FEC = "pulse_pref_opus_dtx_fec";
 	public static final String KEY_WALKIE_SPEAKER_DEFAULT = "pulse_pref_walkie_speaker";
 	public static final String KEY_VIDEO_PROFILE = "pulse_pref_video_profile";
-	public static final String KEY_VIDEO_AUTO_DOWNLOAD = "pulse_pref_video_auto_download";
 	public static final String KEY_BASE_STATION_ACCESS_POLICY = "pulse_pref_base_station_access_policy";
 	public static final String KEY_BASE_STATION_MAX_CLIENTS = "pulse_pref_base_station_max_clients";
 	public static final String KEY_BASE_STATION_MAX_STREAMS_PER_PEER = "pulse_pref_base_station_max_streams_per_peer";
@@ -172,15 +171,6 @@ public class PulsePreferences {
 
 	public void setVideoCompressionProfile(String profile) {
 		prefs.edit().putString(KEY_VIDEO_PROFILE, profile).apply();
-		notifyChanged();
-	}
-
-	public boolean isVideoAutoDownload() {
-		return prefs.getBoolean(KEY_VIDEO_AUTO_DOWNLOAD, true);
-	}
-
-	public void setVideoAutoDownload(boolean enabled) {
-		prefs.edit().putBoolean(KEY_VIDEO_AUTO_DOWNLOAD, enabled).apply();
 		notifyChanged();
 	}
 

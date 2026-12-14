@@ -20,6 +20,7 @@ import org.briarproject.bramble.api.identity.IdentityManager;
 import org.briarproject.bramble.api.identity.LocalAuthor;
 import org.briarproject.bramble.util.ByteUtils;
 import org.briarproject.bramble.util.StringUtils;
+import org.briarproject.briar.BuildConfig;
 import org.briarproject.bramble.api.keyagreement.event.KeyAgreementAbortedEvent;
 import org.briarproject.bramble.api.keyagreement.event.KeyAgreementFailedEvent;
 import org.briarproject.bramble.api.keyagreement.event.KeyAgreementFinishedEvent;
@@ -29,8 +30,10 @@ import org.briarproject.bramble.api.keyagreement.event.KeyAgreementStoppedListen
 import org.briarproject.bramble.api.keyagreement.event.KeyAgreementWaitingEvent;
 import org.briarproject.bramble.api.lifecycle.Service;
 import org.briarproject.bramble.api.plugin.BluetoothConstants;
+import org.briarproject.bramble.api.plugin.LanTcpConstants;
 import org.briarproject.bramble.api.plugin.Plugin;
 import org.briarproject.bramble.api.plugin.PluginManager;
+import org.briarproject.bramble.util.AndroidUtils;
 import org.briarproject.bramble.api.plugin.duplex.AbstractDuplexTransportConnection;
 import org.briarproject.bramble.api.plugin.duplex.DuplexTransportConnection;
 import org.briarproject.bramble.api.plugin.event.ConnectionClosedEvent;
@@ -226,8 +229,10 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 	public void startService() {
 		if (!started.compareAndSet(false, true)) return;
 		int initialFlags = currentNodeFlags();
-		Log.i(TAG, "Starting PulseMeshCoordinator nodeId=" + localNodeId
-				+ " initialFlags=0x" + Integer.toHexString(initialFlags));
+		if (BuildConfig.DEBUG) {
+			Log.i(TAG, "Starting PulseMeshCoordinator initialFlags=0x"
+					+ Integer.toHexString(initialFlags));
+		}
 		bluetoothTransport.setPreferClassicEdr(pulsePreferences.isPreferBluetoothClassicEdr());
 		batteryManager.start();
 		batteryManager.addListener(this);
@@ -256,6 +261,7 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 		if (!started.get()) return;
 		registerBrambleBridge();
 		notifyBrambleBtPermissionsGranted();
+		notifyBrambleLanPermissionsGranted();
 		syncCapabilitiesAndTransports();
 	}
 
@@ -281,8 +287,7 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 						PulsePeerNode.BRAMBLE_BRIDGE_HOST_PREFIX + uuid, 1, 2_500);
 				brambleUuidToPeerId.put(uuid, peer.getPeerId());
 				brambleUuidNegativeCache.remove(peer.getPeerId() + ":" + uuid);
-				Log.i(TAG, "Opened Bramble-over-PulseMesh bridge to peer=" + peer.getPeerId()
-						+ " via " + peer.getLinkType());
+				Log.i(TAG, "Opened Bramble-over-PulseMesh bridge via " + peer.getLinkType());
 				return new PulseBridgeTransportConnection(plugin, sock, activePulseBridgeSessions);
 			} catch (IOException e) {
 				String msg = e.getMessage();
@@ -335,6 +340,14 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 		Plugin plugin = pluginManager.getPlugin(BluetoothConstants.ID);
 		if (plugin instanceof BluetoothPlugin) {
 			((BluetoothPlugin) plugin).onBluetoothPermissionGranted();
+		}
+	}
+
+	public void notifyBrambleLanPermissionsGranted() {
+		if (!AndroidUtils.hasLocalNetworkPermission(app)) return;
+		Plugin plugin = pluginManager.getPlugin(LanTcpConstants.ID);
+		if (plugin != null && plugin.getState() == Plugin.State.DISABLED) {
+			pluginManager.setPluginEnabled(LanTcpConstants.ID, true);
 		}
 	}
 
@@ -685,7 +698,9 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 						if (hs.identityVerified) {
 							existing.setAuthenticatedIdentity(hs.verifiedAuthorHex, hs.linkVoiceSessionKey);
 						}
-						Log.i(TAG, "Upgrading peer " + remoteHello.nodeId + " BLE -> Classic EDR RFCOMM");
+						if (BuildConfig.DEBUG) {
+							Log.i(TAG, "Upgrading peer BLE -> Classic EDR RFCOMM");
+						}
 						existing.addDisconnectListener(p -> bluetoothTransport.markDisconnected(remoteKey));
 						existing.upgradeTransport(linkType, in, out, socket);
 						router.notifyPeerUpdated();
@@ -693,15 +708,16 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 					}
 					if ((incoming && localNodeId.compareTo(remoteHello.nodeId) < 0)
 							|| (!incoming && localNodeId.compareTo(remoteHello.nodeId) > 0)) {
-						Log.i(TAG, "Deduplicating simultaneous BT connection with " + remoteHello.nodeId);
+						if (BuildConfig.DEBUG) {
+							Log.i(TAG, "Deduplicating simultaneous BT connection");
+						}
 						bluetoothTransport.markDisconnected(remoteKey);
 						socket.close();
 						return;
 					}
 				}
 
-				Log.i(TAG, "Bluetooth Mesh Peer REGISTERED: id=" + remoteHello.nodeId
-						+ " link=" + linkType
+				Log.i(TAG, "Bluetooth Mesh Peer REGISTERED: link=" + linkType
 						+ " verified=" + hs.identityVerified
 						+ " communityGateway=" + ((remoteHello.nodeFlags & NODE_TYPE_COMMUNITY_GATEWAY) != 0)
 						+ " internetUplink=" + ((remoteHello.nodeFlags & FLAG_INTERNET_UPLINK) != 0));
@@ -768,8 +784,8 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 					socket.close();
 					return;
 				}
-				Log.i(TAG, "Wi-Fi (" + linkType + ") Mesh Peer REGISTERED: id=" + remoteHello.nodeId
-						+ " verified=" + hs.identityVerified);
+				Log.i(TAG, "Wi-Fi (" + linkType + ") Mesh Peer REGISTERED: verified="
+						+ hs.identityVerified);
 				PulseDiagnosticsStore.recordEvent(app, "MESH",
 						"Peer connected via " + linkType);
 				PulsePeerNode existing = findPeerById(remoteHello.nodeId);
@@ -1117,8 +1133,7 @@ public class PulseMeshCoordinator implements Service, PulsePeerNode.RelayPolicy,
 		if (accepted) {
 			brambleUuidToPeerId.put(uuid, peer.getPeerId());
 			brambleUuidNegativeCache.remove(peer.getPeerId() + ":" + uuid);
-			Log.i(TAG, "Accepted Bramble-over-PulseMesh bridge from peer=" + peer.getPeerId()
-					+ " via " + peer.getLinkType());
+			Log.i(TAG, "Accepted Bramble-over-PulseMesh bridge via " + peer.getLinkType());
 		} else {
 			activePulseBridgeSessions.updateAndGet(v -> Math.max(0, v - 1));
 		}

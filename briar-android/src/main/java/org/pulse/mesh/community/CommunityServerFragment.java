@@ -232,8 +232,12 @@ public class CommunityServerFragment extends BaseFragment
 		}
 		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
 			addIfMissing(needed, Manifest.permission.NEARBY_WIFI_DEVICES);
+			addIfMissing(needed, Manifest.permission.POST_NOTIFICATIONS);
 		} else {
 			addIfMissing(needed, Manifest.permission.ACCESS_FINE_LOCATION);
+		}
+		if (Build.VERSION.SDK_INT >= 37) {
+			addIfMissing(needed, "android.permission.ACCESS_LOCAL_NETWORK");
 		}
 		if (!needed.isEmpty()) {
 			requestPermissions(needed.toArray(new String[0]), REQ_SERVER_MESH_PERMS);

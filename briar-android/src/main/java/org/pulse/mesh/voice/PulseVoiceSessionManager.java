@@ -1345,7 +1345,7 @@ public class PulseVoiceSessionManager implements EventListener, PulseMeshCoordin
 					ringPayload, 0, verifiedActorHex, callSessionId);
 			showIncomingCallNotification(resolvedName, false);
 			launchCallActivity();
-			safeRecordEvent("VOICE", "Incoming 1:1 live call from " + resolvedName);
+			safeRecordEvent("VOICE", "Incoming 1:1 live call");
 			notifyUi();
 			return;
 		} else if (signalType == PulseVoiceSyncClient.SIGNAL_CALL_RINGING) {
@@ -1543,23 +1543,69 @@ public class PulseVoiceSessionManager implements EventListener, PulseMeshCoordin
 			int flags = Build.VERSION.SDK_INT >= 23
 					? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
 					: PendingIntent.FLAG_UPDATE_CURRENT;
-			PendingIntent pi = PendingIntent.getActivity(app, 9042, callIntent, flags);
+			PendingIntent fullScreenPi = PendingIntent.getActivity(app, 9042, callIntent, flags);
 
+			Intent answerIntent = new Intent(app, PulseCallActivity.class);
+			answerIntent.setAction(PulseCallActivity.ACTION_ANSWER_CALL);
+			answerIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+					| Intent.FLAG_ACTIVITY_SINGLE_TOP
+					| Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+			PendingIntent answerPi = PendingIntent.getActivity(app, 9043, answerIntent, flags);
+
+			Intent declineIntent = new Intent(app, BriarService.class);
+			declineIntent.setAction(BriarService.ACTION_DECLINE_CALL);
+			PendingIntent declinePi = PendingIntent.getService(app, 9044, declineIntent, flags);
+
+			String displayCaller = (callerName == null || callerName.isEmpty())
+					? app.getString(R.string.pulse_live_call_title)
+					: callerName;
 			String text = isGroup
-					? app.getString(R.string.pulse_call_notif_group, callerName)
-					: app.getString(R.string.pulse_call_notif_1to1, callerName);
+					? app.getString(R.string.pulse_call_notif_group, displayCaller)
+					: app.getString(R.string.pulse_call_notif_1to1, displayCaller);
 
-			NotificationCompat.Builder b = new NotificationCompat.Builder(app, LIVE_CALL_CHANNEL_ID)
-					.setSmallIcon(R.drawable.ic_pulse_call)
-					.setContentTitle(app.getString(R.string.pulse_live_call_title))
-					.setContentText(text)
-					.setPriority(NotificationCompat.PRIORITY_HIGH)
-					.setCategory(NotificationCompat.CATEGORY_CALL)
-					.setOngoing(true)
-					.setAutoCancel(false)
-					.setContentIntent(pi)
-					.setFullScreenIntent(pi, true);
-			nm.notify(LIVE_CALL_NOTIFICATION_ID, b.build());
+			boolean canUseFullScreen = Build.VERSION.SDK_INT < 34 || nm.canUseFullScreenIntent();
+			if (!canUseFullScreen) {
+				safeRecordEvent("VOICE", "Full-screen call intent not permitted; using CallStyle heads-up");
+			}
+
+			Notification notification;
+			if (Build.VERSION.SDK_INT >= 31) {
+				android.app.Person caller = new android.app.Person.Builder()
+						.setName(displayCaller)
+						.setImportant(true)
+						.build();
+				Notification.Builder nb = new Notification.Builder(app, LIVE_CALL_CHANNEL_ID)
+						.setSmallIcon(R.drawable.ic_pulse_call)
+						.setContentTitle(app.getString(R.string.pulse_live_call_title))
+						.setContentText(text)
+						.setCategory(Notification.CATEGORY_CALL)
+						.setOngoing(true)
+						.setAutoCancel(false)
+						.setContentIntent(fullScreenPi)
+						.setStyle(Notification.CallStyle.forIncomingCall(
+								caller, declinePi, answerPi));
+				if (canUseFullScreen) {
+					nb.setFullScreenIntent(fullScreenPi, true);
+				}
+				notification = nb.build();
+			} else {
+				NotificationCompat.Builder b = new NotificationCompat.Builder(app, LIVE_CALL_CHANNEL_ID)
+						.setSmallIcon(R.drawable.ic_pulse_call)
+						.setContentTitle(app.getString(R.string.pulse_live_call_title))
+						.setContentText(text)
+						.setPriority(NotificationCompat.PRIORITY_HIGH)
+						.setCategory(NotificationCompat.CATEGORY_CALL)
+						.setOngoing(true)
+						.setAutoCancel(false)
+						.setContentIntent(fullScreenPi)
+						.setFullScreenIntent(fullScreenPi, true)
+						.addAction(R.drawable.ic_pulse_call,
+								app.getString(R.string.pulse_call_accept), answerPi)
+						.addAction(R.drawable.ic_pulse_call_end,
+								app.getString(R.string.pulse_call_reject), declinePi);
+				notification = b.build();
+			}
+			nm.notify(LIVE_CALL_NOTIFICATION_ID, notification);
 		} catch (Throwable ignored) {
 		}
 	}

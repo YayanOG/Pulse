@@ -96,7 +96,7 @@ public class PulseBatteryManager implements PulsePreferences.Listener {
 			if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
 				f.addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED);
 			}
-			AndroidUtils.registerReceiver(app, receiver, f, true);
+			AndroidUtils.registerReceiver(app, receiver, f, false);
 		} catch (Exception ignored) {
 		}
 		recomputeTier(true);

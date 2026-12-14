@@ -4,9 +4,9 @@
 
 **Comunicación P2P cifrada sin internet, Walkie-Talkie Opus en tiempo real, malla Bluetooth/Wi-Fi Direct y navegador blindado para Android.**
 
-[![Versión](https://img.shields.io/badge/Versi%C3%B3n-v1.1.1-00E5A3?style=for-the-badge)](https://github.com/YayanOG/Pulse/releases)
+[![Versión](https://img.shields.io/badge/Versi%C3%B3n-v1.2.1-00E5A3?style=for-the-badge)](https://github.com/YayanOG/Pulse/releases)
 [![Licencia](https://img.shields.io/badge/Licencia-GNU%20GPLv3-blue?style=for-the-badge)](LICENSE.txt)
-[![Plataforma](https://img.shields.io/badge/Android-API%2021%2B%20(5.0%20a%2016)-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/YayanOG/Pulse)
+[![Plataforma](https://img.shields.io/badge/Android-API%2021%2B%20(5.0%20a%2017%20%2F%20API%2037)-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/YayanOG/Pulse)
 [![Base](https://img.shields.io/badge/Fork%20de-Briar%20Project%20%2F%20Bramble-65A30D?style=for-the-badge)](https://briarproject.org)
 [![Privacidad](https://img.shields.io/badge/Cero%20Servidores-Sin%20Telemetr%C3%ADa-0F172A?style=for-the-badge)](PRIVACY.md)
 
@@ -93,9 +93,14 @@ flowchart TB
 * **Aislamiento estricto de red local (`PrivateNetworkFirewall`):** Bloquea peticiones hacia direcciones privadas (`127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` y link-local) para proteger la red doméstica o corporativa del nodo que comparte internet.
 
 ### 6. Seguridad, Privacidad y Gestión Adaptativa de Batería
-* **Base de datos cifrada local:** Almacenamiento cifrado en el dispositivo, bloqueo de capturas de pantalla (`FLAG_SECURE`) configurable y modo opcional de acceso automático cifrado por hardware con **Android Keystore**.
+* **Base de datos cifrada local:** Almacenamiento cifrado en el dispositivo, bloqueo de capturas de pantalla (`FLAG_SECURE`) configurable y modo opcional de acceso automático cifrado por hardware con **Android Keystore** resistente a fallos transitorios de OEMs.
 * **Escaneo BLE adaptativo:** Ciclos `SCAN_MODE_LOW_POWER` en segundo plano o batería para reducir consumo energético, escalando a `SCAN_MODE_BALANCED` solo cuando la app está activa o conectada como Estación Base.
-* **Cero telemetría:** Desactivado cualquier envío automático de informes de fallos hacia servidores externos (`DevReporterImpl` neutralizado).
+* **Cero telemetría y diagnósticos sanitizados:** Desactivado cualquier envío automático de informes de fallos hacia servidores externos (`DevReporterImpl` neutralizado); registros locales sin nombres de contacto, MACs ni IPs.
+
+### Novedades de Pulse v1.2.1 (Android 5.0 a 17 / API 37)
+* **Estabilidad y persistencia DTN/Multimedia:** Videos y bundles DTN pendientes sobreviven reinicios con limpieza automática (`CleanupTimer`), ensamblaje en streaming de bajo consumo de RAM (incluso con fragmentos fuera de orden) y limpieza de cuerpo/metadatos ya procesados en H2.
+* **Llamadas en vivo 3+ nodos y compatibilidad Android 13–17:** Enrutamiento de voz autenticado con mezcla Opus en salas grupales, `NotificationCompat.CallStyle` con acciones reales en pantalla bloqueada, promoción segura de micrófono en primer plano y permisos runtime `POST_NOTIFICATIONS` / `ACCESS_LOCAL_NETWORK` (API 37).
+* **Seguridad de Estación Base y Privacidad:** Cortafuegos LAN estricto contra SSRF, cuotas por cliente, receptores del sistema `RECEIVER_NOT_EXPORTED`, validación canónica en el reproductor de video y purga de diagnósticos locales al cerrar sesión o activar pánico.
 
 ---
 

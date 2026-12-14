@@ -30,9 +30,8 @@ import org.briarproject.briar.android.privategroup.memberlist.GroupMemberListAct
 import org.briarproject.briar.android.privategroup.reveal.RevealContactsActivity;
 import org.briarproject.briar.android.threaded.ThreadListActivity;
 import org.briarproject.briar.android.threaded.ThreadListViewModel;
-import org.briarproject.briar.android.util.ActivityLaunchers.GetMultipleMediaAdvanced;
-import org.briarproject.briar.android.util.ActivityLaunchers.OpenMultipleMediaDocumentsAdvanced;
 import org.briarproject.briar.android.widget.LinkDialogFragment;
+import org.briarproject.briar.api.attachment.AttachmentHeader;
 import org.briarproject.briar.api.privategroup.GroupMember;
 import org.briarproject.briar.api.privategroup.PrivateGroup;
 import org.briarproject.briar.api.pulse.PulseMediaEvent;
@@ -62,7 +61,9 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.widget.Toolbar;
 import androidx.core.content.ContextCompat;
+import androidx.lifecycle.LiveData;
 import androidx.lifecycle.ViewModelProvider;
+import org.briarproject.briar.android.view.TextSendController.SendState;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -92,6 +93,8 @@ public class GroupActivity extends
 	@Inject
 	PulseVoiceSessionManager pulseVoiceSessionManager;
 	@Inject
+	org.pulse.mesh.net.PulseMeshCoordinator pulseMeshCoordinator;
+	@Inject
 	PulsePreferences pulsePreferences;
 
 	private GroupViewModel viewModel;
@@ -109,6 +112,7 @@ public class GroupActivity extends
 	private RecyclerView rvPulseVideos;
 	private PulseMediaStripAdapter pulseVideoAdapter;
 	private final AtomicBoolean videoCompressCancelled = new AtomicBoolean(false);
+	private boolean pendingGroupLiveCallAfterMic = false;
 	private boolean isGroupCreator = false;
 	private String creatorAuthorHex = "";
 	private final List<ContactId> pulseMemberContacts = new ArrayList<>();
@@ -118,16 +122,20 @@ public class GroupActivity extends
 			() -> runOnUiThreadUnlessDestroyed(this::refreshGroupVoiceUi);
 
 	private final ActivityResultLauncher<String[]> mediaDocLauncher =
-			registerForActivityResult(new OpenMultipleMediaDocumentsAdvanced(),
-					this::onMediaChosen);
+			registerForActivityResult(new ActivityResultContracts.OpenDocument(),
+					this::onSingleVideoChosen);
 	private final ActivityResultLauncher<String> mediaContentLauncher =
-			registerForActivityResult(new GetMultipleMediaAdvanced(),
-					this::onMediaChosen);
+			registerForActivityResult(new ActivityResultContracts.GetContent(),
+					this::onSingleVideoChosen);
 	private final ActivityResultLauncher<String> micPermissionLauncher =
 			registerForActivityResult(new ActivityResultContracts.RequestPermission(),
 					granted -> {
-						if (granted) openGroupVoicePanel();
-						else Toast.makeText(this, R.string.pulse_mic_permission_needed,
+						boolean forLiveCall = pendingGroupLiveCallAfterMic;
+						pendingGroupLiveCallAfterMic = false;
+						if (granted) {
+							if (forLiveCall) launchGroupLiveCall();
+							else openGroupVoicePanel();
+						} else Toast.makeText(this, R.string.pulse_mic_permission_needed,
 								Toast.LENGTH_LONG).show();
 					});
 
@@ -196,7 +204,7 @@ public class GroupActivity extends
 
 		initPulseGroupMediaAndVoice();
 		sendController.enableGalleryButton(v ->
-				launchActivityToOpenFile(this, mediaDocLauncher, mediaContentLauncher, "*/*"));
+				launchActivityToOpenFile(this, mediaDocLauncher, mediaContentLauncher, "video/*"));
 	}
 
 	@Override
@@ -204,6 +212,7 @@ public class GroupActivity extends
 		super.onStart();
 		eventBus.addListener(this);
 		pulseVoiceSessionManager.addUiListener(voiceUiListener);
+		restoreGroupVoicePanelIfActive();
 		refreshPulseVideos();
 	}
 
@@ -217,8 +226,21 @@ public class GroupActivity extends
 	@Override
 	protected void onDestroy() {
 		super.onDestroy();
-		if (groupVoicePanel != null && groupVoicePanel.getVisibility() == VISIBLE) {
+		if (!isChangingConfigurations()
+				&& groupVoicePanel != null && groupVoicePanel.getVisibility() == VISIBLE) {
 			pulseVoiceSessionManager.endSession();
+		}
+	}
+
+	private void restoreGroupVoicePanelIfActive() {
+		if (groupId != null
+				&& pulseVoiceSessionManager.getCallMode() == PulseVoiceSessionManager.CallMode.WALKIE_TALKIE
+				&& groupId.equals(pulseVoiceSessionManager.getActiveCallGroupId())) {
+			if (groupVoicePanel != null) {
+				groupVoicePanel.setVisibility(VISIBLE);
+				rowGroupVoiceAdmin.setVisibility(isGroupCreator ? VISIBLE : GONE);
+				refreshGroupVoiceUi();
+			}
 		}
 	}
 
@@ -252,7 +274,10 @@ public class GroupActivity extends
 	@Override
 	public boolean onOptionsItemSelected(MenuItem item) {
 		int itemId = item.getItemId();
-		if (itemId == R.id.action_group_voice) {
+		if (itemId == R.id.action_group_live_call) {
+			requestGroupLiveCall();
+			return true;
+		} else if (itemId == R.id.action_group_voice) {
 			toggleGroupVoicePanel();
 			return true;
 		} else if (itemId == R.id.action_group_member_list) {
@@ -430,6 +455,25 @@ public class GroupActivity extends
 		});
 	}
 
+	private void requestGroupLiveCall() {
+		if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+				!= PackageManager.PERMISSION_GRANTED) {
+			pendingGroupLiveCallAfterMic = true;
+			micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO);
+			return;
+		}
+		launchGroupLiveCall();
+	}
+
+	private void launchGroupLiveCall() {
+		if (groupVoicePanel != null && groupVoicePanel.getVisibility() == VISIBLE) {
+			closeGroupVoicePanel();
+		}
+		String groupTitle = getTitle() != null ? getTitle().toString() : "Pulse";
+		pulseVoiceSessionManager.startGroupLiveCall(
+				groupId, pulseMemberContacts, groupTitle, memberNames);
+	}
+
 	private void toggleGroupVoicePanel() {
 		if (groupVoicePanel.getVisibility() == VISIBLE) {
 			closeGroupVoicePanel();
@@ -505,20 +549,11 @@ public class GroupActivity extends
 				|| s.endsWith(".3gp") || s.endsWith(".mov");
 	}
 
-	private void onMediaChosen(@Nullable List<Uri> uris) {
-		if (uris == null || uris.isEmpty()) return;
-		Uri firstVideo = null;
-		boolean hasImage = false;
-		for (Uri uri : uris) {
-			if (isVideoUri(uri)) {
-				if (firstVideo == null) firstVideo = uri;
-			} else {
-				hasImage = true;
-			}
-		}
-		if (firstVideo != null) {
-			onVideoChosen(firstVideo);
-		} else if (hasImage) {
+	private void onSingleVideoChosen(@Nullable Uri uri) {
+		if (uri == null) return;
+		if (isVideoUri(uri)) {
+			onVideoChosen(uri);
+		} else {
 			Toast.makeText(this, R.string.pulse_group_image_not_supported,
 					Toast.LENGTH_LONG).show();
 		}
@@ -566,6 +601,13 @@ public class GroupActivity extends
 				}
 			}
 		});
+	}
+
+	@Override
+	public LiveData<SendState> onSendClick(@Nullable String text,
+			List<AttachmentHeader> headers, long expectedAutoDeleteTimer) {
+		pulseMeshCoordinator.wakeMeshAndBridgeForMessaging();
+		return super.onSendClick(text, headers, expectedAutoDeleteTimer);
 	}
 
 	private static String toHex(byte[] bytes) {

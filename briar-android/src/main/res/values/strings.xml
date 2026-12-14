@@ -1148,4 +1148,8 @@
 	<string name="pulse_pref_mesh_guide_summary">Bluetooth Classic EDR, BLE fallback, Wi-Fi Direct/LAN, Base Station &amp; Opus details</string>
 	<string name="pulse_pref_mesh_guide_body">Pulse routes encrypted chats, calls, and web requests peer-to-peer without central cloud servers:\n\n• Bluetooth Mesh + Bramble Bridge: BLE discovers nearby phones fast and upgrades to Bluetooth Classic EDR RFCOMM with Deflate compression.\n• Wi-Fi Local / Wi-Fi Direct: Automatically elevates speed on local Wi-Fi or direct links for HD Opus calls and web tunneling.\n• Base Station (Community Server): Nodes with Wi-Fi or mobile uplink can securely relay browser traffic to offline Bluetooth peers (with local cache &amp; AdGuard DNS).\n• Audio Engine: Walkie-Talkie (turn-based PTT) and Full-Duplex Live Calls run on Opus with Echo Cancellation, Noise Suppression, and DTX/FEC.</string>
 	<string name="pulse_pref_mesh_guide_open_docs">Open GitHub Docs</string>
+	<string name="pulse_pref_full_screen_intent_title">Full-screen incoming call permission</string>
+	<string name="pulse_pref_full_screen_intent_missing">Tap to allow showing incoming calls on lock screen (Android 14+)</string>
+	<string name="pulse_pref_full_screen_intent_granted">Allowed — incoming calls can wake the lock screen</string>
+	<string name="pulse_video_single_limit_notice">Only 1 video can be attached per send; sending the first selected video</string>
 </resources>

@@ -1,6 +1,7 @@
 package org.briarproject.briar.pulse;
 
 import org.briarproject.bramble.api.FormatException;
+import org.briarproject.bramble.api.cleanup.CleanupHook;
 import org.briarproject.bramble.api.client.ClientHelper;
 import org.briarproject.bramble.api.client.ContactGroupFactory;
 import org.briarproject.bramble.api.contact.Contact;
@@ -20,9 +21,11 @@ import org.briarproject.bramble.api.db.Transaction;
 import org.briarproject.bramble.api.lifecycle.LifecycleManager.OpenDatabaseHook;
 import org.briarproject.bramble.api.sync.Group;
 import org.briarproject.bramble.api.sync.Group.Visibility;
+import org.briarproject.bramble.api.sync.GroupId;
 import org.briarproject.bramble.api.sync.InvalidMessageException;
 import org.briarproject.bramble.api.sync.Message;
 import org.briarproject.bramble.api.sync.MessageContext;
+import org.briarproject.bramble.api.sync.MessageId;
 import org.briarproject.bramble.api.sync.validation.IncomingMessageHook;
 import org.briarproject.bramble.api.sync.validation.MessageValidator;
 import org.briarproject.bramble.api.system.Clock;
@@ -35,6 +38,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -57,10 +61,11 @@ import static org.briarproject.bramble.util.LogUtils.logException;
 @NotNullByDefault
 class PulseDtnSyncClientImpl implements PulseDtnSyncClient, OpenDatabaseHook,
 		ContactHook, ClientVersioningHook, IncomingMessageHook,
-		MessageValidator {
+		MessageValidator, CleanupHook {
 
 	private static final Logger LOG =
 			getLogger(PulseDtnSyncClientImpl.class.getName());
+	static final long DTN_CLEANUP_DURATION_MS = 48L * 60L * 60L * 1000L;
 	private static final String KEY_TS = "ts";
 	private static final int MAX_CHUNKS =
 			(MAX_TOTAL_DTN_PAYLOAD_BYTES + MAX_SINGLE_BRAMBLE_DTN_BYTES - 1)
@@ -245,7 +250,18 @@ class PulseDtnSyncClientImpl implements PulseDtnSyncClient, OpenDatabaseHook,
 				throw new InvalidMessageException(e);
 			}
 		}
+		db.deleteMessage(txn, m.getId());
+		db.deleteMessageMetadata(txn, m.getId());
 		return ACCEPT_DO_NOT_SHARE;
+	}
+
+	@Override
+	public void deleteMessages(Transaction txn, GroupId g,
+			Collection<MessageId> messageIds) throws DbException {
+		for (MessageId id : messageIds) {
+			db.deleteMessage(txn, id);
+			db.deleteMessageMetadata(txn, id);
+		}
 	}
 
 	@Nullable
@@ -355,7 +371,10 @@ class PulseDtnSyncClientImpl implements PulseDtnSyncClient, OpenDatabaseHook,
 									Message m = clientHelper.createMessage(
 											g.getId(), now, body);
 									clientHelper.addLocalMessage(
-											txn, m, meta, true, true);
+											txn, m, meta, true, false);
+									db.setCleanupTimerDuration(txn, m.getId(),
+											DTN_CLEANUP_DURATION_MS);
+									db.startCleanupTimer(txn, m.getId());
 								}
 							}
 						}

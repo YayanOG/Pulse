@@ -5,14 +5,21 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Build;
 import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import android.util.Log;
 
+import org.pulse.mesh.diagnostics.PulseDiagnosticsStore;
+
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.util.Arrays;
 
 import javax.annotation.Nullable;
+import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -45,13 +52,31 @@ public class PulseAutoUnlockManager {
 	public static final String MODE_PASSWORD_REQUIRED = "password";
 	public static final String MODE_AUTO_UNLOCK = "auto";
 
-	private final SharedPreferences prefs;
+	interface CryptoBackend {
+		String encrypt(byte[] plainBytes) throws Exception;
+		@Nullable
+		byte[] decrypt(String blob) throws Exception;
+		void deleteKey();
+	}
+
 	@Nullable
-	private volatile String sessionPassword;
+	private final Context appContext;
+	private final SharedPreferences prefs;
+	private final CryptoBackend cryptoBackend;
+	@Nullable
+	private char[] sessionPasswordChars;
 
 	@Inject
 	public PulseAutoUnlockManager(Application app) {
-		this.prefs = app.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE);
+		this(app, app.getSharedPreferences(PREFS_FILE, Context.MODE_PRIVATE),
+				new AndroidKeystoreCryptoBackend());
+	}
+
+	PulseAutoUnlockManager(@Nullable Context appContext, SharedPreferences prefs,
+			CryptoBackend cryptoBackend) {
+		this.appContext = appContext;
+		this.prefs = prefs;
+		this.cryptoBackend = cryptoBackend;
 	}
 
 	public String getUnlockMode() {
@@ -66,45 +91,72 @@ public class PulseAutoUnlockManager {
 		return MODE_AUTO_UNLOCK.equals(getUnlockMode());
 	}
 
-	public boolean hasSessionPassword() {
-		String p = sessionPassword;
-		return p != null && !p.isEmpty();
+	public synchronized boolean hasSessionPassword() {
+		return sessionPasswordChars != null && sessionPasswordChars.length > 0;
+	}
+
+	private void clearSessionPasswordCharsLocked() {
+		if (sessionPasswordChars != null) {
+			Arrays.fill(sessionPasswordChars, '\0');
+			sessionPasswordChars = null;
+		}
 	}
 
 	/**
 	 * Called whenever the account password is verified during sign-in, account creation,
-	 * or password change. Keeps the password in volatile RAM for the active session and
-	 * updates the hardware Keystore blob if automatic access is enabled.
+	 * or password change. Stores the password in a wipeable {@code char[]} buffer and
+	 * clears it immediately after encrypting into AndroidKeyStore if auto-unlock is enabled.
 	 */
-	public void onSessionUnlocked(String password) {
+	public synchronized void onSessionUnlocked(String password) {
 		if (password == null || password.isEmpty()) return;
-		this.sessionPassword = password;
+		clearSessionPasswordCharsLocked();
+		char[] chars = password.toCharArray();
 		String configured = prefs.getString(PREF_KEY_UNLOCK_MODE, MODE_PASSWORD_REQUIRED);
 		if (MODE_AUTO_UNLOCK.equals(configured)) {
-			encryptAndStorePassword(password);
+			try {
+				encryptAndStorePassword(chars);
+			} finally {
+				Arrays.fill(chars, '\0');
+			}
+		} else {
+			this.sessionPasswordChars = chars;
 		}
 	}
 
 	/**
-	 * Enables automatic sign-in using the current verified session password.
+	 * Enables automatic sign-in using the current verified session password, then
+	 * zeroes the in-memory {@code char[]} buffer immediately.
 	 */
-	public boolean enableAutoUnlockFromSession() {
-		String pwd = this.sessionPassword;
-		if (pwd == null || pwd.isEmpty()) {
+	public synchronized boolean enableAutoUnlockFromSession() {
+		if (sessionPasswordChars == null || sessionPasswordChars.length == 0) {
 			return false;
 		}
-		return enableAutoUnlockWithPassword(pwd);
+		try {
+			if (encryptAndStorePassword(sessionPasswordChars)) {
+				prefs.edit().putString(PREF_KEY_UNLOCK_MODE, MODE_AUTO_UNLOCK).apply();
+				Log.i(TAG, "Auto-unlock enabled using hardware-backed Android Keystore");
+				return true;
+			}
+			return false;
+		} finally {
+			clearSessionPasswordCharsLocked();
+		}
 	}
 
 	public synchronized boolean enableAutoUnlockWithPassword(String password) {
 		if (password == null || password.isEmpty()) return false;
-		this.sessionPassword = password;
-		if (encryptAndStorePassword(password)) {
-			prefs.edit().putString(PREF_KEY_UNLOCK_MODE, MODE_AUTO_UNLOCK).apply();
-			Log.i(TAG, "Auto-unlock enabled using hardware-backed Android Keystore");
-			return true;
+		char[] chars = password.toCharArray();
+		try {
+			if (encryptAndStorePassword(chars)) {
+				prefs.edit().putString(PREF_KEY_UNLOCK_MODE, MODE_AUTO_UNLOCK).apply();
+				Log.i(TAG, "Auto-unlock enabled using hardware-backed Android Keystore");
+				return true;
+			}
+			return false;
+		} finally {
+			Arrays.fill(chars, '\0');
+			clearSessionPasswordCharsLocked();
 		}
-		return false;
 	}
 
 	/**
@@ -112,7 +164,8 @@ public class PulseAutoUnlockManager {
 	 * from AndroidKeyStore and erasing the encrypted credential from disk.
 	 */
 	public synchronized void setForcedPasswordMode() {
-		wipeKeystoreAndCiphertext();
+		clearSessionPasswordCharsLocked();
+		cryptoBackend.deleteKey();
 		prefs.edit()
 				.putString(PREF_KEY_UNLOCK_MODE, MODE_PASSWORD_REQUIRED)
 				.remove(KEY_ENCRYPTED_BLOB)
@@ -122,19 +175,18 @@ public class PulseAutoUnlockManager {
 
 	/**
 	 * Called when the user explicitly taps "Cerrar sesión" or deletes their account:
-	 * wipes both the AndroidKeyStore credential and in-memory session password so the
-	 * next launch strictly requires entering the password.
+	 * wipes the AndroidKeyStore credential, in-memory password buffer, and local diagnostics.
 	 */
 	public synchronized void onManualSignOut() {
-		this.sessionPassword = null;
+		clearSessionPasswordCharsLocked();
 		setForcedPasswordMode();
+		if (appContext != null) {
+			PulseDiagnosticsStore.clearAll(appContext);
+		}
 	}
 
 	@Nullable
 	public synchronized String tryDecryptSavedPassword() {
-		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-			return null;
-		}
 		String mode = prefs.getString(PREF_KEY_UNLOCK_MODE, MODE_PASSWORD_REQUIRED);
 		if (!MODE_AUTO_UNLOCK.equals(mode)) {
 			return null;
@@ -143,7 +195,95 @@ public class PulseAutoUnlockManager {
 		if (blob == null || !blob.contains(":")) {
 			return null;
 		}
+		byte[] plain = null;
 		try {
+			plain = cryptoBackend.decrypt(blob);
+			if (plain == null) {
+				return null;
+			}
+			return new String(plain, StandardCharsets.UTF_8);
+		} catch (Exception e) {
+			if (isPermanentKeystoreFailure(e)) {
+				Log.w(TAG, "Permanent Keystore failure during auto-unlock, resetting to password mode: "
+						+ e.getClass().getSimpleName());
+				setForcedPasswordMode();
+			} else {
+				Log.w(TAG, "Transient Keystore error during auto-unlock (preserving key): "
+						+ e.getClass().getSimpleName() + ": " + e.getMessage());
+			}
+			return null;
+		} finally {
+			if (plain != null) {
+				Arrays.fill(plain, (byte) 0);
+			}
+		}
+	}
+
+	static boolean isPermanentKeystoreFailure(@Nullable Throwable t) {
+		Throwable cur = t;
+		int depth = 0;
+		while (cur != null && depth < 10) {
+			if (cur instanceof AEADBadTagException) {
+				return true;
+			}
+			if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+					&& cur instanceof KeyPermanentlyInvalidatedException) {
+				return true;
+			}
+			if ("android.security.keystore.KeyPermanentlyInvalidatedException"
+					.equals(cur.getClass().getName())) {
+				return true;
+			}
+			cur = cur.getCause();
+			depth++;
+		}
+		return false;
+	}
+
+	private synchronized boolean encryptAndStorePassword(char[] passwordChars) {
+		byte[] plainBytes = null;
+		ByteBuffer encodedBuf = null;
+		try {
+			encodedBuf = StandardCharsets.UTF_8.encode(CharBuffer.wrap(passwordChars));
+			plainBytes = new byte[encodedBuf.remaining()];
+			encodedBuf.get(plainBytes);
+			String encoded = cryptoBackend.encrypt(plainBytes);
+			prefs.edit().putString(KEY_ENCRYPTED_BLOB, encoded).apply();
+			return true;
+		} catch (Exception e) {
+			Log.w(TAG, "AndroidKeyStore encryption error: " + e.getMessage());
+			return false;
+		} finally {
+			if (plainBytes != null) {
+				Arrays.fill(plainBytes, (byte) 0);
+			}
+			if (encodedBuf != null && encodedBuf.hasArray()) {
+				Arrays.fill(encodedBuf.array(), (byte) 0);
+			}
+		}
+	}
+
+	private static final class AndroidKeystoreCryptoBackend implements CryptoBackend {
+		@Override
+		public String encrypt(byte[] plainBytes) throws Exception {
+			if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+				throw new IllegalStateException("AndroidKeyStore AES requires API 23+");
+			}
+			SecretKey secretKey = getOrCreateSecretKey();
+			Cipher cipher = Cipher.getInstance(TRANSFORMATION);
+			cipher.init(Cipher.ENCRYPT_MODE, secretKey);
+			byte[] iv = cipher.getIV();
+			byte[] ct = cipher.doFinal(plainBytes);
+			return Base64.encodeToString(iv, Base64.NO_WRAP)
+					+ ":" + Base64.encodeToString(ct, Base64.NO_WRAP);
+		}
+
+		@Override
+		@Nullable
+		public byte[] decrypt(String blob) throws Exception {
+			if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+				return null;
+			}
 			int sep = blob.indexOf(':');
 			byte[] iv = Base64.decode(blob.substring(0, sep), Base64.NO_WRAP);
 			byte[] ct = Base64.decode(blob.substring(sep + 1), Base64.NO_WRAP);
@@ -157,73 +297,46 @@ public class PulseAutoUnlockManager {
 			SecretKey secretKey = ((KeyStore.SecretKeyEntry) entry).getSecretKey();
 			Cipher cipher = Cipher.getInstance(TRANSFORMATION);
 			cipher.init(Cipher.DECRYPT_MODE, secretKey, new GCMParameterSpec(GCM_TAG_BITS, iv));
-			byte[] plain = cipher.doFinal(ct);
-			String pwd = new String(plain, StandardCharsets.UTF_8);
-			this.sessionPassword = pwd;
-			return pwd;
-		} catch (Exception e) {
-			Log.w(TAG, "Failed to decrypt Keystore auto-unlock credential, falling back to password: "
-					+ e.getMessage());
-			setForcedPasswordMode();
-			return null;
+			return cipher.doFinal(ct);
 		}
-	}
 
-	private synchronized boolean encryptAndStorePassword(String password) {
-		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-			return false;
-		}
-		try {
-			SecretKey secretKey = getOrCreateSecretKey();
-			Cipher cipher = Cipher.getInstance(TRANSFORMATION);
-			cipher.init(Cipher.ENCRYPT_MODE, secretKey);
-			byte[] iv = cipher.getIV();
-			byte[] ct = cipher.doFinal(password.getBytes(StandardCharsets.UTF_8));
-			String encoded = Base64.encodeToString(iv, Base64.NO_WRAP)
-					+ ":" + Base64.encodeToString(ct, Base64.NO_WRAP);
-			prefs.edit().putString(KEY_ENCRYPTED_BLOB, encoded).apply();
-			return true;
-		} catch (Exception e) {
-			Log.w(TAG, "AndroidKeyStore encryption error: " + e.getMessage());
-			return false;
-		}
-	}
-
-	private SecretKey getOrCreateSecretKey() throws Exception {
-		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-			throw new IllegalStateException("AndroidKeyStore AES requires API 23+");
-		}
-		KeyStore ks = KeyStore.getInstance(ANDROID_KEYSTORE);
-		ks.load(null);
-		if (ks.containsAlias(KEY_ALIAS)) {
-			KeyStore.Entry existing = ks.getEntry(KEY_ALIAS, null);
-			if (existing instanceof KeyStore.SecretKeyEntry) {
-				return ((KeyStore.SecretKeyEntry) existing).getSecretKey();
+		@Override
+		public void deleteKey() {
+			try {
+				KeyStore ks = KeyStore.getInstance(ANDROID_KEYSTORE);
+				ks.load(null);
+				if (ks.containsAlias(KEY_ALIAS)) {
+					ks.deleteEntry(KEY_ALIAS);
+				}
+			} catch (Exception e) {
+				Log.w(TAG, "Failed deleting AndroidKeyStore key: " + e.getMessage());
 			}
 		}
-		KeyGenerator keyGen = KeyGenerator.getInstance(
-				KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE);
-		KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
-				KEY_ALIAS,
-				KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
-				.setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-				.setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-				.setKeySize(256)
-				.setRandomizedEncryptionRequired(true)
-				.build();
-		keyGen.init(spec);
-		return keyGen.generateKey();
-	}
 
-	private void wipeKeystoreAndCiphertext() {
-		try {
+		private SecretKey getOrCreateSecretKey() throws Exception {
+			if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+				throw new IllegalStateException("AndroidKeyStore AES requires API 23+");
+			}
 			KeyStore ks = KeyStore.getInstance(ANDROID_KEYSTORE);
 			ks.load(null);
 			if (ks.containsAlias(KEY_ALIAS)) {
-				ks.deleteEntry(KEY_ALIAS);
+				KeyStore.Entry existing = ks.getEntry(KEY_ALIAS, null);
+				if (existing instanceof KeyStore.SecretKeyEntry) {
+					return ((KeyStore.SecretKeyEntry) existing).getSecretKey();
+				}
 			}
-		} catch (Exception e) {
-			Log.w(TAG, "Failed deleting AndroidKeyStore key: " + e.getMessage());
+			KeyGenerator keyGen = KeyGenerator.getInstance(
+					KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE);
+			KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
+					KEY_ALIAS,
+					KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+					.setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+					.setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+					.setKeySize(256)
+					.setRandomizedEncryptionRequired(true)
+					.build();
+			keyGen.init(spec);
+			return keyGen.generateKey();
 		}
 	}
 }

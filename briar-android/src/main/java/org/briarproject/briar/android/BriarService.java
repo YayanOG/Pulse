@@ -28,6 +28,8 @@ import org.briarproject.briar.android.logout.HideUiActivity;
 import org.briarproject.briar.api.android.AndroidNotificationManager;
 import org.briarproject.briar.api.android.LockManager;
 import org.briarproject.briar.api.pulse.PulseMediaManager;
+import org.pulse.mesh.diagnostics.PulseDiagnosticsStore;
+import org.pulse.mesh.voice.PulseVoiceSessionManager;
 
 import java.io.File;
 import java.util.concurrent.CountDownLatch;
@@ -36,6 +38,7 @@ import java.util.logging.Logger;
 
 import javax.annotation.Nullable;
 import javax.inject.Inject;
+import javax.inject.Provider;
 
 import androidx.annotation.UiThread;
 
@@ -68,6 +71,8 @@ public class BriarService extends Service {
 			"org.briarproject.briar.START_RESULT";
 	public static String EXTRA_STARTUP_FAILED =
 			"org.briarproject.briar.STARTUP_FAILED";
+	public static final String ACTION_DECLINE_CALL =
+			"org.pulse.mesh.ACTION_DECLINE_CALL";
 
 	private static final Logger LOG =
 			Logger.getLogger(BriarService.class.getName());
@@ -103,13 +108,18 @@ public class BriarService extends Service {
 	volatile Clock clock;
 	@Inject
 	PulseMediaManager pulseMediaManager;
+	@Inject
+	Provider<PulseVoiceSessionManager> voiceSessionManagerProvider;
 
+	@Nullable
+	private static volatile BriarService activeInstance;
 	private volatile boolean started = false;
 	private volatile long glideCacheCleared = 0;
 
 	@Override
 	public void onCreate() {
 		super.onCreate();
+		activeInstance = this;
 
 		app = (BriarApplication) getApplication();
 		app.getApplicationComponent().inject(this);
@@ -154,12 +164,18 @@ public class BriarService extends Service {
 					startForeground(ONGOING_NOTIFICATION_ID,
 							foregroundNotification,
 							android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
-				} catch (Exception e) {
-					startForeground(ONGOING_NOTIFICATION_ID,
-							foregroundNotification);
+				} catch (Throwable e) {
+					try {
+						startForeground(ONGOING_NOTIFICATION_ID,
+								foregroundNotification);
+					} catch (Throwable ignored) {
+					}
 				}
 			} else {
-				startForeground(ONGOING_NOTIFICATION_ID, foregroundNotification);
+				try {
+					startForeground(ONGOING_NOTIFICATION_ID, foregroundNotification);
+				} catch (Throwable ignored) {
+				}
 			}
 			// Start the services in a background thread
 			wakeLockManager.executeWakefully(() -> {
@@ -213,14 +229,42 @@ public class BriarService extends Service {
 		});
 	}
 
+	public static void updateMicrophoneForegroundType(boolean active) {
+		BriarService svc = activeInstance;
+		if (svc == null || SDK_INT < 30) return;
+		try {
+			int type = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
+			if (active && svc.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+					== android.content.pm.PackageManager.PERMISSION_GRANTED) {
+				type |= android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+			}
+			Notification n = svc.notificationManager.getForegroundNotification();
+			svc.startForeground(ONGOING_NOTIFICATION_ID, n, type);
+		} catch (SecurityException e) {
+			String msg = "FGS microphone promotion denied: "
+					+ e.getClass().getSimpleName() + ": " + e.getMessage();
+			LOG.warning(msg);
+			PulseDiagnosticsStore.recordEvent(svc, "VOICE", msg);
+		} catch (Throwable t) {
+			String msg = "FGS microphone update failed: "
+					+ t.getClass().getSimpleName() + ": " + t.getMessage();
+			LOG.warning(msg);
+			PulseDiagnosticsStore.recordEvent(svc, "VOICE", msg);
+		}
+	}
+
 	@Override
-	public int onStartCommand(Intent intent, int flags, int startId) {
-		if (ACTION_LOCK.equals(intent.getAction())) {
+	public int onStartCommand(@Nullable Intent intent, int flags, int startId) {
+		if (intent != null && ACTION_LOCK.equals(intent.getAction())) {
 			int pid = intent.getIntExtra(EXTRA_PID, -1);
 			if (pid == myPid()) lockManager.setLocked(true);
 			else if (LOG.isLoggable(WARNING)) {
 				LOG.warning("Tried to lock process " + pid + " but this is " +
 						myPid());
+			}
+		} else if (intent != null && ACTION_DECLINE_CALL.equals(intent.getAction())) {
+			if (voiceSessionManagerProvider != null) {
+				voiceSessionManagerProvider.get().rejectIncomingCall();
 			}
 		}
 		return START_NOT_STICKY; // Don't restart automatically if killed
@@ -233,6 +277,7 @@ public class BriarService extends Service {
 
 	@Override
 	public void onDestroy() {
+		if (activeInstance == this) activeInstance = null;
 		super.onDestroy();
 		LOG.info("Destroyed");
 		// Stop the lifecycle, if not already stopped
@@ -299,12 +344,15 @@ public class BriarService extends Service {
 	}
 
 	private void hideUi() {
-		Intent i = new Intent(this, HideUiActivity.class);
-		i.addFlags(FLAG_ACTIVITY_NEW_TASK
-				| FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
-				| FLAG_ACTIVITY_NO_ANIMATION
-				| FLAG_ACTIVITY_CLEAR_TASK);
-		startActivity(i);
+		try {
+			Intent i = new Intent(this, HideUiActivity.class);
+			i.addFlags(FLAG_ACTIVITY_NEW_TASK
+					| FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+					| FLAG_ACTIVITY_NO_ANIMATION
+					| FLAG_ACTIVITY_CLEAR_TASK);
+			startActivity(i);
+		} catch (Exception ignored) {
+		}
 	}
 
 	private void shutdownFromBackground() {

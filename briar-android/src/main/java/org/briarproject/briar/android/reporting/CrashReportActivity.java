@@ -16,6 +16,9 @@ import org.briarproject.briar.android.logout.HideUiActivity;
 import org.briarproject.briar.api.android.MemoryStats;
 import org.briarproject.nullsafety.MethodsNotNullByDefault;
 import org.briarproject.nullsafety.ParametersNotNullByDefault;
+import org.pulse.mesh.diagnostics.PulseDiagnosticsStore;
+
+import java.io.File;
 
 import javax.inject.Inject;
 
@@ -45,6 +48,7 @@ public class CrashReportActivity extends BaseActivity
 	ViewModelProvider.Factory viewModelFactory;
 
 	private ReportViewModel viewModel;
+	private String sanitizedCrashReport = "";
 
 	private final OnBackPressedCallback onBackPressedCallback =
 			new OnBackPressedCallback(true) {
@@ -68,11 +72,32 @@ public class CrashReportActivity extends BaseActivity
 
 		Intent intent = getIntent();
 		String initialComment = intent.getStringExtra(EXTRA_INITIAL_COMMENT);
-		Throwable t = (Throwable) intent.getSerializableExtra(EXTRA_THROWABLE);
+		Throwable t = null;
+		try {
+			t = (Throwable) intent.getSerializableExtra(EXTRA_THROWABLE);
+		} catch (Exception ignored) {
+		}
 		long appStartTime = intent.getLongExtra(EXTRA_APP_START_TIME, -1);
 		byte[] logKey = intent.getByteArrayExtra(EXTRA_APP_LOGCAT);
-		MemoryStats memoryStats =
-				(MemoryStats) intent.getSerializableExtra(EXTRA_MEMORY_STATS);
+		MemoryStats memoryStats = null;
+		try {
+			memoryStats = (MemoryStats) intent.getSerializableExtra(EXTRA_MEMORY_STATS);
+		} catch (Exception ignored) {
+		}
+
+		String saved = PulseDiagnosticsStore.readLastCrashReport(this);
+		if (!saved.isEmpty()) {
+			sanitizedCrashReport = saved;
+		} else if (t != null) {
+			sanitizedCrashReport = PulseDiagnosticsStore.buildCrashReportText(
+					this, null, t, new File(getFilesDir(), "pulse_recent_events.log"));
+			PulseDiagnosticsStore.saveCrashReportTextToFile(
+					new File(getFilesDir(), "pulse_last_crash.txt"), sanitizedCrashReport);
+		}
+
+		if (memoryStats == null) {
+			memoryStats = new MemoryStats(0, 0, 0, false, 0, 0, 0, 0, 0, 0);
+		}
 		viewModel.init(t, appStartTime, logKey, initialComment, memoryStats);
 		viewModel.getShowReport().observeEvent(this, show -> {
 			if (show) displayFragment(true);
@@ -88,9 +113,15 @@ public class CrashReportActivity extends BaseActivity
 		setSupportActionBar(toolbar);
 
 		getOnBackPressedDispatcher().addCallback(this, onBackPressedCallback);
-		onBackPressedCallback.setEnabled(!viewModel.isFeedback());
+		onBackPressedCallback.setEnabled(t != null || !viewModel.isFeedback());
 
-		if (savedInstanceState == null) displayFragment(viewModel.isFeedback());
+		if (savedInstanceState == null) {
+			displayFragment(false);
+		}
+	}
+
+	public String getSanitizedCrashReport() {
+		return sanitizedCrashReport;
 	}
 
 	@Override
@@ -114,19 +145,18 @@ public class CrashReportActivity extends BaseActivity
 
 	private void exit() {
 		if (!viewModel.isFeedback()) {
-			Intent i = new Intent(this, HideUiActivity.class);
-			i.addFlags(FLAG_ACTIVITY_NEW_TASK
-					| FLAG_ACTIVITY_NO_ANIMATION
-					| FLAG_ACTIVITY_CLEAR_TASK);
-			startActivity(i);
-			// crash reports run in their own process that we should kill now
-			// otherwise it keeps running and e.g. doesn't pick up theme changes
+			try {
+				Intent i = new Intent(this, HideUiActivity.class);
+				i.addFlags(FLAG_ACTIVITY_NEW_TASK
+						| FLAG_ACTIVITY_NO_ANIMATION
+						| FLAG_ACTIVITY_CLEAR_TASK);
+				startActivity(i);
+			} catch (Exception ignored) {
+			}
 			new Handler(Looper.getMainLooper()).postDelayed(() -> {
 				Process.killProcess(Process.myPid());
-				// kill the process with some delay to keep the Toast visible
-			}, 5000);
+			}, 1500);
 		}
 		finish();
 	}
-
 }

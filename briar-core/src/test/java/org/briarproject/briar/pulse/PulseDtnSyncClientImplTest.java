@@ -163,7 +163,13 @@ public class PulseDtnSyncClientImplTest extends BrambleMockTestCase {
 			});
 			allowing(clientHelper).addLocalMessage(
 					with(writeTxn), with(any(Message.class)),
-					with(any(BdfDictionary.class)), with(true), with(true));
+					with(any(BdfDictionary.class)), with(true), with(false));
+			allowing(db).setCleanupTimerDuration(
+					with(writeTxn), with(any(MessageId.class)),
+					with(PulseDtnSyncClientImpl.DTN_CLEANUP_DURATION_MS));
+			allowing(db).startCleanupTimer(
+					with(writeTxn), with(any(MessageId.class)));
+			will(returnValue(now + PulseDtnSyncClientImpl.DTN_CLEANUP_DURATION_MS));
 			oneOf(db).commitTransaction(writeTxn);
 			oneOf(db).endTransaction(writeTxn);
 		}});
@@ -197,6 +203,8 @@ public class PulseDtnSyncClientImplTest extends BrambleMockTestCase {
 				will(returnValue(contact.getId()));
 				oneOf(clock).currentTimeMillis();
 				will(returnValue(now + 100L));
+				oneOf(db).deleteMessage(readTxn, msg.getId());
+				oneOf(db).deleteMessageMetadata(readTxn, msg.getId());
 			}});
 			client.incomingMessage(readTxn, msg, meta);
 		}

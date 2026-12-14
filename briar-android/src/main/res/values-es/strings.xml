@@ -1092,4 +1092,8 @@
 	<string name="pulse_pref_mesh_guide_summary">Bluetooth Classic EDR, respaldo BLE, Wi-Fi Local/Directo, Estación Base y motor Opus</string>
 	<string name="pulse_pref_mesh_guide_body">Pulse enruta chats, llamadas y tráfico web cifrados P2P sin servidores centrales en la nube:\n\n• Malla Bluetooth + Puente Bramble: BLE descubre teléfonos cercanos rápido y asciende a Bluetooth Classic EDR RFCOMM con compresión Deflate.\n• Wi-Fi Local / Wi-Fi Direct: Eleva automáticamente la velocidad en red local o directa para llamadas Opus HD y túnel web.\n• Estación Base (Servidor Comunitario): Un teléfono con Wi-Fi o datos comparte salida segura al navegador de nodos Bluetooth offline con caché local y AdGuard DNS.\n• Motor de Voz: Walkie-Talkie por turnos y Llamadas en Vivo Full-Duplex sobre Opus con cancelación de eco (AEC), supresión de ruido y DTX/FEC.</string>
 	<string name="pulse_pref_mesh_guide_open_docs">Abrir documentación GitHub</string>
+	<string name="pulse_pref_full_screen_intent_title">Permiso de llamada en pantalla completa</string>
+	<string name="pulse_pref_full_screen_intent_missing">Toca para permitir mostrar llamadas entrantes en pantalla bloqueada (Android 14+)</string>
+	<string name="pulse_pref_full_screen_intent_granted">Permitido — las llamadas entrantes pueden mostrarse en pantalla bloqueada</string>
+	<string name="pulse_video_single_limit_notice">Solo se puede enviar 1 video por vez; se enviará el primer video seleccionado</string>
 </resources>

@@ -221,6 +221,8 @@ public class ConversationActivity extends BriarActivity
 	@Inject
 	volatile PulseVoiceSessionManager pulseVoiceSessionManager;
 	@Inject
+	volatile org.pulse.mesh.net.PulseMeshCoordinator pulseMeshCoordinator;
+	@Inject
 	volatile PulsePreferences pulsePreferences;
 
 	private final Map<MessageId, String> textCache = new ConcurrentHashMap<>();
@@ -235,11 +237,16 @@ public class ConversationActivity extends BriarActivity
 	private final ActivityResultLauncher<String> contentLauncher =
 			registerForActivityResult(new GetMultipleMediaAdvanced(),
 					this::onMediaChosen);
+	private boolean pendingLiveCallAfterMic = false;
 	private final ActivityResultLauncher<String> micPermissionLauncher =
 			registerForActivityResult(new ActivityResultContracts.RequestPermission(),
 					granted -> {
-						if (granted) openWalkieTalkiePanel();
-						else Toast.makeText(this, R.string.pulse_mic_permission_needed,
+						boolean forLiveCall = pendingLiveCallAfterMic;
+						pendingLiveCallAfterMic = false;
+						if (granted) {
+							if (forLiveCall) launchOneToOneLiveCall();
+							else openWalkieTalkiePanel();
+						} else Toast.makeText(this, R.string.pulse_mic_permission_needed,
 								Toast.LENGTH_LONG).show();
 					});
 
@@ -396,6 +403,7 @@ public class ConversationActivity extends BriarActivity
 		displayContactOnlineStatus();
 		viewModel.getContactDisplayName().observe(this, contactNameObserver);
 		list.startPeriodicUpdate();
+		restoreWalkiePanelIfActive();
 		refreshPulseVideos();
 	}
 
@@ -412,7 +420,8 @@ public class ConversationActivity extends BriarActivity
 	@Override
 	protected void onDestroy() {
 		super.onDestroy();
-		if (walkiePanel != null && walkiePanel.getVisibility() == View.VISIBLE) {
+		if (!isChangingConfigurations()
+				&& walkiePanel != null && walkiePanel.getVisibility() == View.VISIBLE) {
 			pulseVoiceSessionManager.endSession();
 		}
 	}
@@ -471,6 +480,9 @@ public class ConversationActivity extends BriarActivity
 		int itemId = item.getItemId();
 		if (itemId == android.R.id.home) {
 			onBackPressed();
+			return true;
+		} else if (itemId == R.id.action_live_call) {
+			requestOneToOneLiveCall();
 			return true;
 		} else if (itemId == R.id.action_walkie_talkie) {
 			toggleWalkieTalkiePanel();
@@ -886,11 +898,25 @@ public class ConversationActivity extends BriarActivity
 
 		runOnDbThread(() -> {
 			try {
-				conversationGroupId = messagingManager.getConversationId(contactId);
+				GroupId resolved = messagingManager.getConversationId(contactId);
+				conversationGroupId = resolved;
+				runOnUiThreadUnlessDestroyed(this::restoreWalkiePanelIfActive);
 				refreshPulseVideos();
 			} catch (DbException ignored) {
 			}
 		});
+	}
+
+	private void restoreWalkiePanelIfActive() {
+		GroupId gid = conversationGroupId;
+		if (gid != null
+				&& pulseVoiceSessionManager.getCallMode() == PulseVoiceSessionManager.CallMode.WALKIE_TALKIE
+				&& gid.equals(pulseVoiceSessionManager.getActiveCallGroupId())) {
+			if (walkiePanel != null) {
+				walkiePanel.setVisibility(View.VISIBLE);
+				refreshWalkiePanelUi();
+			}
+		}
 	}
 
 	private void refreshPulseVideos() {
@@ -902,6 +928,39 @@ public class ConversationActivity extends BriarActivity
 			pulseVideoAdapter.submitList(media);
 			rvPulseVideos.setVisibility(media.isEmpty() ? View.GONE : View.VISIBLE);
 		});
+	}
+
+	private void requestOneToOneLiveCall() {
+		if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+				!= PackageManager.PERMISSION_GRANTED) {
+			pendingLiveCallAfterMic = true;
+			micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO);
+			return;
+		}
+		launchOneToOneLiveCall();
+	}
+
+	private void launchOneToOneLiveCall() {
+		if (walkiePanel != null && walkiePanel.getVisibility() == View.VISIBLE) {
+			closeWalkieTalkiePanel();
+		}
+		final String contactName = toolbarTitle != null && toolbarTitle.getText() != null
+				? toolbarTitle.getText().toString() : "Pulse";
+		GroupId gid = conversationGroupId;
+		if (gid != null) {
+			pulseVoiceSessionManager.startOneToOneLiveCall(contactId, gid, contactName);
+		} else {
+			runOnDbThread(() -> {
+				try {
+					GroupId resolved = messagingManager.getConversationId(contactId);
+					conversationGroupId = resolved;
+					runOnUiThreadUnlessDestroyed(() ->
+							pulseVoiceSessionManager.startOneToOneLiveCall(
+									contactId, resolved, contactName));
+				} catch (DbException ignored) {
+				}
+			});
+		}
 	}
 
 	private void toggleWalkieTalkiePanel() {
@@ -951,7 +1010,7 @@ public class ConversationActivity extends BriarActivity
 		boolean rx = pulseVoiceSessionManager.isRemoteTalking();
 		boolean muted = pulseVoiceSessionManager.getAudioEngine().isMuted();
 		boolean spk = pulseVoiceSessionManager.getAudioEngine().isSpeakerphone();
-		int kbps = pulsePreferences.getOpusBitrateKbps();
+		int kbps = pulseVoiceSessionManager.getActiveBitrateKbps();
 
 		if (tx) {
 			tvWalkieStatus.setText(getString(R.string.pulse_walkie_talking, kbps));
@@ -1076,24 +1135,28 @@ public class ConversationActivity extends BriarActivity
 	private void onMediaChosen(@Nullable List<Uri> uris) {
 		if (uris == null || uris.isEmpty()) return;
 		List<Uri> imageUris = new ArrayList<>();
-		Uri firstVideo = null;
+		List<Uri> videoUris = new ArrayList<>();
 		for (Uri uri : uris) {
 			if (isVideoUri(uri)) {
-				if (firstVideo == null) firstVideo = uri;
+				videoUris.add(uri);
 			} else {
 				imageUris.add(uri);
 			}
 		}
-		if (!imageUris.isEmpty()) {
+		if (!imageUris.isEmpty() && sendController instanceof TextAttachmentController) {
 			((TextAttachmentController) sendController).onImageReceived(imageUris);
 		}
-		if (firstVideo != null) {
+		if (!videoUris.isEmpty()) {
+			if (videoUris.size() > 1) {
+				Toast.makeText(this, R.string.pulse_video_single_limit_notice,
+						Toast.LENGTH_LONG).show();
+			}
 			if (!pulseCapabilityManager.isPulseContact(contactId)
 					&& !pulseMediaManager.isMediaSupportedForContact(contactId)) {
 				Toast.makeText(this, R.string.pulse_video_classic_briar_notice,
 						Toast.LENGTH_LONG).show();
 			}
-			onVideoChosen(firstVideo);
+			onVideoChosen(videoUris.get(0));
 		}
 	}
 
@@ -1111,6 +1174,7 @@ public class ConversationActivity extends BriarActivity
 			long expectedAutoDeleteTimer) {
 		if (isNullOrEmpty(text) && attachmentHeaders.isEmpty())
 			throw new AssertionError();
+		pulseMeshCoordinator.wakeMeshAndBridgeForMessaging();
 		return viewModel
 				.sendMessage(text, attachmentHeaders, expectedAutoDeleteTimer);
 	}

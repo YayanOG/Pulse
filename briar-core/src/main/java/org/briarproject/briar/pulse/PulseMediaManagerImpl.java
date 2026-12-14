@@ -1,6 +1,7 @@
 package org.briarproject.briar.pulse;
 
 import org.briarproject.bramble.api.FormatException;
+import org.briarproject.bramble.api.cleanup.CleanupHook;
 import org.briarproject.bramble.api.client.ClientHelper;
 import org.briarproject.bramble.api.client.ContactGroupFactory;
 import org.briarproject.bramble.api.contact.Contact;
@@ -25,6 +26,7 @@ import org.briarproject.bramble.api.sync.GroupId;
 import org.briarproject.bramble.api.sync.InvalidMessageException;
 import org.briarproject.bramble.api.sync.Message;
 import org.briarproject.bramble.api.sync.MessageContext;
+import org.briarproject.bramble.api.sync.MessageId;
 import org.briarproject.bramble.api.sync.validation.IncomingMessageHook;
 import org.briarproject.bramble.api.sync.validation.MessageValidator;
 import org.briarproject.bramble.api.system.Clock;
@@ -38,21 +40,24 @@ import org.briarproject.briar.api.pulse.PulseMediaManager;
 import org.briarproject.nullsafety.NotNullByDefault;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -76,12 +81,17 @@ import static org.briarproject.bramble.util.LogUtils.logException;
 @Singleton
 @NotNullByDefault
 public class PulseMediaManagerImpl implements PulseMediaManager, OpenDatabaseHook,
-		ContactHook, ClientVersioningHook, IncomingMessageHook, MessageValidator {
+		ContactHook, ClientVersioningHook, IncomingMessageHook, MessageValidator,
+		CleanupHook {
 
 	private static final Logger LOG = getLogger(PulseMediaManagerImpl.class.getName());
 
 	private static final int TYPE_VIDEO_MANIFEST = 1;
 	private static final int TYPE_VIDEO_CHUNK = 2;
+
+	static final long VIDEO_CLEANUP_DURATION_MS = 7L * 24L * 60L * 60L * 1000L;
+	private static final int MAX_ORPHAN_SESSIONS = 16;
+	private static final int STREAM_BUFFER_BYTES = 16 * 1024;
 
 	private static final String KEY_TYPE = "type";
 	private static final String KEY_TS = "ts";
@@ -100,6 +110,8 @@ public class PulseMediaManagerImpl implements PulseMediaManager, OpenDatabaseHoo
 	private final Object lock = new Object();
 	private final Set<ContactId> mediaContacts = new HashSet<ContactId>();
 	private final Map<String, MediaSession> sessions = new HashMap<String, MediaSession>();
+	private final LinkedHashMap<String, Set<Integer>> orphanChunks =
+			new LinkedHashMap<String, Set<Integer>>(MAX_ORPHAN_SESSIONS, 0.75f, false);
 	@Nullable
 	private volatile File storageDir;
 
@@ -120,7 +132,6 @@ public class PulseMediaManagerImpl implements PulseMediaManager, OpenDatabaseHoo
 		final String caption;
 		final long timestamp;
 		final Set<Integer> receivedChunkIndices = new HashSet<Integer>();
-		final Map<Integer, byte[]> pendingChunks = new HashMap<Integer, byte[]>();
 		boolean complete;
 		@Nullable
 		String localFilePath;
@@ -334,7 +345,18 @@ public class PulseMediaManagerImpl implements PulseMediaManager, OpenDatabaseHoo
 		} catch (FormatException e) {
 			throw new InvalidMessageException(e);
 		}
+		db.deleteMessage(txn, m.getId());
+		db.deleteMessageMetadata(txn, m.getId());
 		return ACCEPT_DO_NOT_SHARE;
+	}
+
+	@Override
+	public void deleteMessages(Transaction txn, GroupId g, Collection<MessageId> messageIds)
+			throws DbException {
+		for (MessageId id : messageIds) {
+			db.deleteMessage(txn, id);
+			db.deleteMessageMetadata(txn, id);
+		}
 	}
 
 	private void handleIncomingManifest(ContactId sender, BdfList list, long timestamp)
@@ -358,6 +380,14 @@ public class PulseMediaManagerImpl implements PulseMediaManager, OpenDatabaseHoo
 				existing = new MediaSession(mediaId, targetGroupId, sender, true,
 						mimeType, durationMs, width, height, totalBytes, chunkCount,
 						sha256Hex, thumb, caption, timestamp, false, null);
+				Set<Integer> adopted = orphanChunks.remove(mediaId);
+				if (adopted != null) {
+					for (Integer idx : adopted) {
+						if (idx != null && idx >= 0 && idx < chunkCount) {
+							existing.receivedChunkIndices.add(idx);
+						}
+					}
+				}
 				sessions.put(mediaId, existing);
 			}
 			tryAssembleLocked(existing);
@@ -376,13 +406,28 @@ public class PulseMediaManagerImpl implements PulseMediaManager, OpenDatabaseHoo
 		synchronized (lock) {
 			MediaSession session = sessions.get(mediaId);
 			if (session == null) {
-				// Store orphan chunk briefly under placeholder? Better: ignore only if unknown;
-				// in Bramble FIFO per group, manifest precedes chunks, so session exists.
+				if (!orphanChunks.containsKey(mediaId)) {
+					while (orphanChunks.size() >= MAX_ORPHAN_SESSIONS) {
+						Iterator<Map.Entry<String, Set<Integer>>> it =
+								orphanChunks.entrySet().iterator();
+						if (!it.hasNext()) break;
+						Map.Entry<String, Set<Integer>> eldest = it.next();
+						it.remove();
+						deleteOrphanChunkFiles(eldest.getKey(), eldest.getValue());
+					}
+					orphanChunks.put(mediaId, new HashSet<Integer>());
+				}
+				Set<Integer> orphanIndices = orphanChunks.get(mediaId);
+				if (orphanIndices != null && !orphanIndices.contains(chunkIdx)) {
+					writeChunkFile(mediaId, chunkIdx, data);
+					orphanIndices.add(chunkIdx);
+				}
 				return;
 			}
-			if (!session.complete && !session.receivedChunkIndices.contains(chunkIdx)) {
+			if (!session.complete
+					&& chunkIdx >= 0 && chunkIdx < session.chunkCount
+					&& !session.receivedChunkIndices.contains(chunkIdx)) {
 				writeChunkFile(mediaId, chunkIdx, data);
-				session.pendingChunks.put(chunkIdx, data);
 				session.receivedChunkIndices.add(chunkIdx);
 				tryAssembleLocked(session);
 				saveSessionIndexLocked(session);
@@ -431,17 +476,21 @@ public class PulseMediaManagerImpl implements PulseMediaManager, OpenDatabaseHoo
 			int width,
 			int height,
 			String caption) throws DbException, IOException {
-		byte[] videoBytes = readFileBytes(mp4File);
-		if (videoBytes.length == 0 || videoBytes.length > MAX_VIDEO_BYTES) {
-			throw new IOException("Video size out of bounds: " + videoBytes.length);
+		if (mp4File == null || !mp4File.isFile()) {
+			throw new IOException("Video file does not exist");
 		}
-		String sha256Hex = sha256Hex(videoBytes);
+		long fileLen = mp4File.length();
+		if (fileLen <= 0 || fileLen > MAX_VIDEO_BYTES) {
+			throw new IOException("Video size out of bounds: " + fileLen);
+		}
+		String sha256Hex = sha256FileHex(mp4File);
 		long now = clock.currentTimeMillis();
 		String mediaId = sha256Hex.substring(0, 16) + "-" + Long.toHexString(now);
-		int chunkCount = (videoBytes.length + MAX_CHUNK_BYTES - 1) / MAX_CHUNK_BYTES;
+		int chunkCount = (int) ((fileLen + MAX_CHUNK_BYTES - 1) / MAX_CHUNK_BYTES);
 
-		File storedFile = copyToStorage(mediaId, videoBytes);
-		String localPath = storedFile != null ? storedFile.getAbsolutePath() : mp4File.getAbsolutePath();
+		File storedFile = copyFileToStorageStreaming(mediaId, mp4File);
+		File chunkSource = storedFile != null ? storedFile : mp4File;
+		String localPath = chunkSource.getAbsolutePath();
 
 		byte[] safeThumb = thumbnailJpeg.length > 16 * 1024 ? new byte[0] : thumbnailJpeg;
 		BdfList manifestBody = BdfList.of(
@@ -452,7 +501,7 @@ public class PulseMediaManagerImpl implements PulseMediaManager, OpenDatabaseHoo
 				durationMs,
 				width,
 				height,
-				(long) videoBytes.length,
+				fileLen,
 				chunkCount,
 				sha256Hex,
 				safeThumb,
@@ -461,6 +510,7 @@ public class PulseMediaManagerImpl implements PulseMediaManager, OpenDatabaseHoo
 
 		Transaction txn = db.startTransaction(false);
 		try {
+			byte[] chunkBuf = new byte[MAX_CHUNK_BYTES];
 			for (ContactId cid : recipients) {
 				Contact c = db.getContact(txn, cid);
 				Visibility v = clientVersioningManager.getClientVisibility(
@@ -473,21 +523,35 @@ public class PulseMediaManagerImpl implements PulseMediaManager, OpenDatabaseHoo
 						new BdfEntry(KEY_TS, ts)
 				);
 				Message manifestMsg = clientHelper.createMessage(g.getId(), ts, manifestBody);
-				clientHelper.addLocalMessage(txn, manifestMsg, meta, true, true);
+				clientHelper.addLocalMessage(txn, manifestMsg, meta, true, false);
+				db.setCleanupTimerDuration(txn, manifestMsg.getId(), VIDEO_CLEANUP_DURATION_MS);
+				db.startCleanupTimer(txn, manifestMsg.getId());
 
-				for (int i = 0; i < chunkCount; i++) {
-					int offset = i * MAX_CHUNK_BYTES;
-					int len = Math.min(MAX_CHUNK_BYTES, videoBytes.length - offset);
-					byte[] slice = new byte[len];
-					System.arraycopy(videoBytes, offset, slice, 0, len);
-					BdfList chunkBody = BdfList.of(TYPE_VIDEO_CHUNK, mediaId, i, slice);
-					long cts = now + i + 1;
-					BdfDictionary cMeta = BdfDictionary.of(
-							new BdfEntry(KEY_TYPE, TYPE_VIDEO_CHUNK),
-							new BdfEntry(KEY_TS, cts)
-					);
-					Message chunkMsg = clientHelper.createMessage(g.getId(), cts, chunkBody);
-					clientHelper.addLocalMessage(txn, chunkMsg, cMeta, true, true);
+				FileInputStream fis = null;
+				try {
+					fis = new FileInputStream(chunkSource);
+					for (int i = 0; i < chunkCount; i++) {
+						int len = readUpTo(fis, chunkBuf, MAX_CHUNK_BYTES);
+						if (len <= 0) {
+							throw new IOException("Unexpected EOF streaming video chunk " + i);
+						}
+						byte[] slice = len == chunkBuf.length
+								? Arrays.copyOf(chunkBuf, len)
+								: Arrays.copyOfRange(chunkBuf, 0, len);
+						BdfList chunkBody = BdfList.of(TYPE_VIDEO_CHUNK, mediaId, i, slice);
+						long cts = now + i + 1;
+						BdfDictionary cMeta = BdfDictionary.of(
+								new BdfEntry(KEY_TYPE, TYPE_VIDEO_CHUNK),
+								new BdfEntry(KEY_TS, cts)
+						);
+						Message chunkMsg = clientHelper.createMessage(g.getId(), cts, chunkBody);
+						clientHelper.addLocalMessage(txn, chunkMsg, cMeta, true, false);
+						db.setCleanupTimerDuration(txn, chunkMsg.getId(),
+								VIDEO_CLEANUP_DURATION_MS);
+						db.startCleanupTimer(txn, chunkMsg.getId());
+					}
+				} finally {
+					IoUtils.tryToClose(fis, LOG, WARNING);
 				}
 			}
 			db.commitTransaction(txn);
@@ -500,7 +564,7 @@ public class PulseMediaManagerImpl implements PulseMediaManager, OpenDatabaseHoo
 		PulseMediaItem item;
 		synchronized (lock) {
 			MediaSession session = new MediaSession(mediaId, targetGroupId, null, false,
-					"video/mp4", durationMs, width, height, videoBytes.length, chunkCount,
+					"video/mp4", durationMs, width, height, fileLen, chunkCount,
 					sha256Hex, safeThumb, caption == null ? "" : caption, now, true, localPath);
 			sessions.put(mediaId, session);
 			saveSessionIndexLocked(session);
@@ -536,56 +600,105 @@ public class PulseMediaManagerImpl implements PulseMediaManager, OpenDatabaseHoo
 		if (session.receivedChunkIndices.size() < session.chunkCount) return;
 		File dir = storageDir;
 		if (dir == null) return;
-		File outFile = new File(dir, sanitizeFileName(session.mediaId) + ".mp4");
-		ByteArrayOutputStream assembled = new ByteArrayOutputStream((int) session.totalBytes);
-		for (int i = 0; i < session.chunkCount; i++) {
-			byte[] part = session.pendingChunks.get(i);
-			if (part == null) {
-				part = readChunkFile(session.mediaId, i);
-			}
-			if (part == null) return;
-			assembled.write(part, 0, part.length);
-		}
-		byte[] fullBytes = assembled.toByteArray();
-		if (fullBytes.length != session.totalBytes) {
-			LOG.warning("Assembled video length mismatch for " + session.mediaId);
-			return;
-		}
-		String digest = sha256Hex(fullBytes);
-		if (!digest.equalsIgnoreCase(session.sha256Hex)) {
-			LOG.warning("Assembled video SHA-256 mismatch for " + session.mediaId);
-			return;
-		}
-		FileOutputStream fos = null;
+		String safeBase = sanitizeFileName(session.mediaId);
+		File outFile = new File(dir, safeBase + ".mp4");
+		File tmpFile = new File(dir, safeBase + ".mp4.tmp");
+
+		DigestOutputStream dos = null;
+		MessageDigest md;
 		try {
-			fos = new FileOutputStream(outFile);
-			fos.write(fullBytes);
-			fos.flush();
+			md = MessageDigest.getInstance("SHA-256");
+		} catch (NoSuchAlgorithmException e) {
+			throw new AssertionError(e);
+		}
+
+		long writtenBytes = 0L;
+		byte[] buf = new byte[STREAM_BUFFER_BYTES];
+		try {
+			dos = new DigestOutputStream(new FileOutputStream(tmpFile, false), md);
+			for (int i = 0; i < session.chunkCount; i++) {
+				File partFile = new File(dir, safeBase + ".part" + i);
+				if (!partFile.isFile()) {
+					return;
+				}
+				FileInputStream fis = null;
+				try {
+					fis = new FileInputStream(partFile);
+					int n;
+					while ((n = fis.read(buf)) != -1) {
+						dos.write(buf, 0, n);
+						writtenBytes += n;
+					}
+				} finally {
+					IoUtils.tryToClose(fis, LOG, WARNING);
+				}
+			}
+			dos.flush();
+			IoUtils.tryToClose(dos, LOG, WARNING);
+			dos = null;
+
+			if (writtenBytes != session.totalBytes) {
+				LOG.warning("Assembled video length mismatch for " + session.mediaId);
+				//noinspection ResultOfMethodCallIgnored
+				tmpFile.delete();
+				return;
+			}
+			String digest = StringUtils.toHexString(md.digest());
+			if (!digest.equalsIgnoreCase(session.sha256Hex)) {
+				LOG.warning("Assembled video SHA-256 mismatch for " + session.mediaId);
+				//noinspection ResultOfMethodCallIgnored
+				tmpFile.delete();
+				return;
+			}
+			if (outFile.exists()) {
+				//noinspection ResultOfMethodCallIgnored
+				outFile.delete();
+			}
+			if (!tmpFile.renameTo(outFile)) {
+				LOG.warning("Failed to finalize assembled video " + session.mediaId);
+				//noinspection ResultOfMethodCallIgnored
+				tmpFile.delete();
+				return;
+			}
 			session.complete = true;
 			session.localFilePath = outFile.getAbsolutePath();
-			session.pendingChunks.clear();
 			deleteChunkFiles(session.mediaId, session.chunkCount);
 		} catch (IOException e) {
 			logException(LOG, WARNING, e);
+			//noinspection ResultOfMethodCallIgnored
+			tmpFile.delete();
 		} finally {
-			IoUtils.tryToClose(fos, LOG, WARNING);
+			IoUtils.tryToClose(dos, LOG, WARNING);
+			if (!session.complete && tmpFile.exists()) {
+				//noinspection ResultOfMethodCallIgnored
+				tmpFile.delete();
+			}
 		}
 	}
 
 	@Nullable
-	private File copyToStorage(String mediaId, byte[] bytes) {
+	private File copyFileToStorageStreaming(String mediaId, File sourceFile) {
 		File dir = storageDir;
 		if (dir == null) return null;
 		File out = new File(dir, sanitizeFileName(mediaId) + ".mp4");
+		FileInputStream fis = null;
 		FileOutputStream fos = null;
 		try {
+			fis = new FileInputStream(sourceFile);
 			fos = new FileOutputStream(out);
-			fos.write(bytes);
+			byte[] buf = new byte[STREAM_BUFFER_BYTES];
+			int n;
+			while ((n = fis.read(buf)) != -1) {
+				fos.write(buf, 0, n);
+			}
 			fos.flush();
 			return out;
 		} catch (IOException e) {
+			//noinspection ResultOfMethodCallIgnored
+			out.delete();
 			return null;
 		} finally {
+			IoUtils.tryToClose(fis, LOG, WARNING);
 			IoUtils.tryToClose(fos, LOG, WARNING);
 		}
 	}
@@ -604,16 +717,17 @@ public class PulseMediaManagerImpl implements PulseMediaManager, OpenDatabaseHoo
 		}
 	}
 
-	@Nullable
-	private byte[] readChunkFile(String mediaId, int idx) {
+	private void deleteOrphanChunkFiles(String mediaId, Set<Integer> indices) {
 		File dir = storageDir;
-		if (dir == null) return null;
-		File f = new File(dir, sanitizeFileName(mediaId) + ".part" + idx);
-		if (!f.exists()) return null;
-		try {
-			return readFileBytes(f);
-		} catch (IOException e) {
-			return null;
+		if (dir == null) return;
+		String safeBase = sanitizeFileName(mediaId);
+		for (Integer idx : indices) {
+			if (idx == null) continue;
+			File f = new File(dir, safeBase + ".part" + idx);
+			if (f.exists()) {
+				//noinspection ResultOfMethodCallIgnored
+				f.delete();
+			}
 		}
 	}
 
@@ -707,17 +821,29 @@ public class PulseMediaManagerImpl implements PulseMediaManager, OpenDatabaseHoo
 		}
 	}
 
-	private static byte[] readFileBytes(File file) throws IOException {
+	private static int readUpTo(FileInputStream fis, byte[] buf, int maxLen) throws IOException {
+		int total = 0;
+		while (total < maxLen) {
+			int n = fis.read(buf, total, maxLen - total);
+			if (n == -1) break;
+			total += n;
+		}
+		return total;
+	}
+
+	private static String sha256FileHex(File file) throws IOException {
 		FileInputStream fis = null;
 		try {
+			MessageDigest md = MessageDigest.getInstance("SHA-256");
 			fis = new FileInputStream(file);
-			ByteArrayOutputStream bos = new ByteArrayOutputStream((int) file.length());
-			byte[] buf = new byte[16_384];
+			byte[] buf = new byte[STREAM_BUFFER_BYTES];
 			int n;
 			while ((n = fis.read(buf)) != -1) {
-				bos.write(buf, 0, n);
+				md.update(buf, 0, n);
 			}
-			return bos.toByteArray();
+			return StringUtils.toHexString(md.digest());
+		} catch (NoSuchAlgorithmException e) {
+			throw new AssertionError(e);
 		} finally {
 			IoUtils.tryToClose(fis, LOG, WARNING);
 		}

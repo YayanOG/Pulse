@@ -8,6 +8,7 @@ import org.briarproject.briar.android.activity.ActivityComponent;
 import org.briarproject.briar.android.activity.BriarActivity;
 import org.briarproject.nullsafety.MethodsNotNullByDefault;
 import org.briarproject.nullsafety.ParametersNotNullByDefault;
+import org.pulse.mesh.diagnostics.PulseDiagnosticsStore;
 
 import java.util.logging.Logger;
 
@@ -55,9 +56,11 @@ public class PanicResponderActivity extends BriarActivity {
 					// Performing panic responses
 					if (sharedPref.getBoolean(KEY_PURGE, false)) {
 						LOG.info("Purging all data...");
+						PulseDiagnosticsStore.clearAll(this);
 						signOut(true, true);
 					} else if (sharedPref.getBoolean(KEY_LOCK, true)) {
 						LOG.info("Signing out...");
+						PulseDiagnosticsStore.clearAll(this);
 						signOut(true, false);
 					} else {
 						LOG.info("Configured not to purge or lock");
@@ -66,6 +69,7 @@ public class PanicResponderActivity extends BriarActivity {
 					// non-destructive actions are allowed by non-connected
 					// trusted apps
 					LOG.info("Signing out...");
+					PulseDiagnosticsStore.clearAll(this);
 					signOut(true, false);
 				} else {
 					LOG.info("Configured not to lock");

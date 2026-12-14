@@ -31,6 +31,8 @@ import android.os.ParcelUuid;
 import android.util.Log;
 
 import org.briarproject.bramble.util.AndroidUtils;
+import org.briarproject.bramble.util.PrivacyUtils;
+import org.briarproject.briar.BuildConfig;
 import org.pulse.mesh.diagnostics.PulseDiagnosticsStore;
 
 import java.io.IOException;
@@ -322,7 +324,10 @@ public class PulseBluetoothTransport {
 		if (!canAttemptNow(classicKey, 15_000L)) return;
 		try {
 			BluetoothDevice dev = adapter.getRemoteDevice(btAddress);
-			Log.i(TAG, "Initiating Classic EDR RFCOMM upgrade to " + btAddress + " (" + peerKey + ")");
+			if (BuildConfig.DEBUG) {
+				Log.i(TAG, "Initiating Classic EDR RFCOMM upgrade to "
+						+ PrivacyUtils.scrubMacAddress(btAddress));
+			}
 			scheduleRfcommConnect(dev, classicKey, true);
 		} catch (Exception ignored) {
 		}
@@ -488,7 +493,7 @@ public class PulseBluetoothTransport {
 			IntentFilter f = new IntentFilter();
 			f.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
 			f.addAction(BluetoothDevice.ACTION_FOUND);
-			AndroidUtils.registerReceiver(app, btStateReceiver, f, true);
+			AndroidUtils.registerReceiver(app, btStateReceiver, f, false);
 		} catch (Exception ignored) {
 		}
 	}
@@ -525,7 +530,8 @@ public class PulseBluetoothTransport {
 					BluetoothSocket sock = l2capServerSocket.accept();
 					String remoteAddr = safeAddress(sock);
 					String key = "ble-in:" + remoteAddr + ":" + System.currentTimeMillis();
-					Log.i(TAG, "Accepted incoming BLE L2CAP CoC mesh tunnel from " + remoteAddr);
+					Log.i(TAG, "Accepted incoming BLE L2CAP CoC mesh tunnel from "
+							+ PrivacyUtils.scrubMacAddress(remoteAddr));
 					activeConnections.add(key);
 					serverExecutor.execute(() -> handler.onBluetoothStreamConnected(
 							key, sock, PulsePeerNode.LinkType.BLUETOOTH_BLE, true));
@@ -555,7 +561,8 @@ public class PulseBluetoothTransport {
 					BluetoothSocket sock = rfcommServerSocket.accept();
 					String addr = safeAddress(sock);
 					String key = "rfcomm:" + addr;
-					Log.i(TAG, "Accepted incoming Classic EDR RFCOMM tunnel from " + addr);
+					Log.i(TAG, "Accepted incoming Classic EDR RFCOMM tunnel from "
+							+ PrivacyUtils.scrubMacAddress(addr));
 					activeConnections.add(key);
 					serverExecutor.execute(() -> handler.onBluetoothStreamConnected(
 							key, sock, PulsePeerNode.LinkType.BLUETOOTH_CLASSIC, true));
@@ -851,10 +858,11 @@ public class PulseBluetoothTransport {
 			long cooldownMs = Math.min(120_000L, 12_000L * (1L << Math.min(3, fails)));
 			if (!canAttemptNow(peerKey, cooldownMs)) return;
 
-			Log.i(TAG, "Discovered Pulse BLE peer addr=" + bleAddr
-					+ " rssi=" + rssi + "dBm psm=" + remotePsm
-					+ " hash=0x" + Integer.toHexString(remoteHash)
-					+ " flags=0x" + Integer.toHexString(remoteFlags));
+			if (BuildConfig.DEBUG) {
+				Log.i(TAG, "Discovered Pulse BLE peer addr=" + PrivacyUtils.scrubMacAddress(bleAddr)
+						+ " rssi=" + rssi + "dBm psm=" + remotePsm
+						+ " flags=0x" + Integer.toHexString(remoteFlags));
+			}
 
 			if (preferClassicEdr.get() && hasConnectPermission()) {
 				try {
@@ -909,8 +917,10 @@ public class PulseBluetoothTransport {
 			}
 			BluetoothSocket sock = null;
 			try {
-				Log.i(TAG, "Opening BLE L2CAP CoC discovery/fallback socket to "
-						+ dev.getAddress() + " PSM=" + psm);
+				if (BuildConfig.DEBUG) {
+					Log.i(TAG, "Opening BLE L2CAP CoC discovery/fallback socket to "
+							+ PrivacyUtils.scrubMacAddress(dev.getAddress()) + " PSM=" + psm);
+				}
 				sock = dev.createInsecureL2capChannel(psm);
 				sock.connect();
 				consecutiveFailures.remove(peerKey);
@@ -921,7 +931,8 @@ public class PulseBluetoothTransport {
 				consecutiveFailures.put(peerKey, fails);
 				long backoff = Math.min(120_000L, 15_000L * (1L << Math.min(3, fails)));
 				nextAllowedAttemptMs.put(peerKey, System.currentTimeMillis() + backoff);
-				Log.w(TAG, "BLE L2CAP connect failed to " + dev.getAddress() + ": " + e.getMessage());
+				Log.w(TAG, "BLE L2CAP connect failed to "
+						+ PrivacyUtils.scrubMacAddress(dev.getAddress()) + ": " + e.getMessage());
 				PulseDiagnosticsStore.recordEvent(app, "BT",
 						"L2CAP failed (" + fails + "): " + e.getMessage());
 				activeConnections.remove(peerKey);
@@ -1001,7 +1012,8 @@ public class PulseBluetoothTransport {
 				sock = device.createInsecureRfcommSocketToServiceRecord(PULSE_WAN_RFCOMM_UUID);
 				sock.connect();
 				consecutiveFailures.remove(peerKey);
-				Log.i(TAG, "Connected Classic EDR RFCOMM mesh tunnel to " + device.getAddress());
+				Log.i(TAG, "Connected Classic EDR RFCOMM mesh tunnel to "
+						+ PrivacyUtils.scrubMacAddress(device.getAddress()));
 				PulseDiagnosticsStore.recordEvent(app, "BT", "Connected Classic EDR RFCOMM");
 				handler.onBluetoothStreamConnected(
 						peerKey, sock, PulsePeerNode.LinkType.BLUETOOTH_CLASSIC, false);

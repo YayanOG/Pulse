@@ -38,7 +38,7 @@
 			android:title="@string/pulse_pref_tunnel_compression_title" />
 
 		<ListPreference
-			android:defaultValue="3"
+			android:defaultValue="5"
 			android:entries="@array/pulse_bt_concurrency_entries"
 			android:entryValues="@array/pulse_bt_concurrency_values"
 			android:key="pulse_pref_bt_max_concurrency"
@@ -88,6 +88,12 @@
 
 		<SwitchPreferenceCompat
 			android:defaultValue="true"
+			android:key="pulse_pref_opus_adaptive_bitrate"
+			android:summary="@string/pulse_pref_opus_adaptive_summary"
+			android:title="@string/pulse_pref_opus_adaptive_title" />
+
+		<SwitchPreferenceCompat
+			android:defaultValue="true"
 			android:key="pulse_pref_opus_dtx_fec"
 			android:summary="@string/pulse_pref_opus_dtx_summary"
 			android:title="@string/pulse_pref_opus_dtx_title" />
@@ -97,6 +103,12 @@
 			android:key="pulse_pref_walkie_speaker"
 			android:summary="@string/pulse_pref_walkie_speaker_summary"
 			android:title="@string/pulse_pref_walkie_speaker_title" />
+
+		<Preference
+			android:key="pulse_pref_full_screen_intent"
+			android:summary="@string/pulse_pref_full_screen_intent_missing"
+			android:title="@string/pulse_pref_full_screen_intent_title"
+			app:isPreferenceVisible="false" />
 	</PreferenceCategory>
 
 	<PreferenceCategory
@@ -110,12 +122,31 @@
 			android:key="pulse_pref_video_profile"
 			android:title="@string/pulse_pref_video_profile_title"
 			app:useSimpleSummaryProvider="true" />
+	</PreferenceCategory>
 
-		<SwitchPreferenceCompat
-			android:defaultValue="true"
-			android:key="pulse_pref_video_auto_download"
-			android:summary="@string/pulse_pref_video_auto_summary"
-			android:title="@string/pulse_pref_video_auto_title" />
+	<PreferenceCategory
+		android:layout="@layout/preferences_category"
+		android:title="@string/pulse_pref_cat_diagnostics">
+
+		<Preference
+			android:key="pulse_pref_diagnostics_status"
+			android:summary="@string/pulse_pref_diag_status_loading"
+			android:title="@string/pulse_pref_diag_status_title" />
+
+		<Preference
+			android:key="pulse_pref_copy_diagnostics"
+			android:summary="@string/pulse_pref_diag_copy_summary"
+			android:title="@string/pulse_pref_diag_copy_title" />
+
+		<Preference
+			android:key="pulse_pref_last_crash"
+			android:summary="@string/pulse_pref_diag_crash_none"
+			android:title="@string/pulse_pref_diag_crash_title" />
+
+		<Preference
+			android:key="pulse_pref_mesh_guide"
+			android:summary="@string/pulse_pref_mesh_guide_summary"
+			android:title="@string/pulse_pref_mesh_guide_title" />
 	</PreferenceCategory>
 
 </PreferenceScreen>

@@ -256,4 +256,8 @@ public interface ActivityComponent {
 	void inject(PulseBrowserFragment fragment);
 
 	void inject(CommunityServerFragment fragment);
+
+	void inject(org.pulse.mesh.voice.PulseCallActivity pulseCallActivity);
+
+	void inject(org.pulse.mesh.media.PulseVideoPlayerActivity pulseVideoPlayerActivity);
 }

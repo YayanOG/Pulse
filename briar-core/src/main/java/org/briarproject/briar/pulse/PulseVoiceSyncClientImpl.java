@@ -250,6 +250,8 @@ public class PulseVoiceSyncClientImpl implements PulseVoiceSyncClient, OpenDatab
 		} catch (FormatException e) {
 			throw new InvalidMessageException(e);
 		}
+		db.deleteMessage(txn, m.getId());
+		db.deleteMessageMetadata(txn, m.getId());
 		return ACCEPT_DO_NOT_SHARE;
 	}
 

@@ -1,5 +1,6 @@
 package org.briarproject.briar.pulse;
 
+import org.briarproject.bramble.api.cleanup.CleanupManager;
 import org.briarproject.bramble.api.contact.ContactManager;
 import org.briarproject.bramble.api.lifecycle.LifecycleManager;
 import org.briarproject.bramble.api.sync.validation.ValidationManager;
@@ -59,6 +60,7 @@ public class PulseCoreModule {
 			ContactManager contactManager,
 			ValidationManager validationManager,
 			ClientVersioningManager clientVersioningManager,
+			CleanupManager cleanupManager,
 			PulseDtnSyncClientImpl impl) {
 		lifecycleManager.registerOpenDatabaseHook(impl);
 		contactManager.registerContactHook(impl);
@@ -72,6 +74,9 @@ public class PulseCoreModule {
 				PulseDtnSyncClient.CLIENT_ID,
 				PulseDtnSyncClient.MAJOR_VERSION,
 				PulseDtnSyncClient.MINOR_VERSION, impl);
+		cleanupManager.registerCleanupHook(
+				PulseDtnSyncClient.CLIENT_ID,
+				PulseDtnSyncClient.MAJOR_VERSION, impl);
 		return impl;
 	}
 
@@ -82,6 +87,7 @@ public class PulseCoreModule {
 			ContactManager contactManager,
 			ValidationManager validationManager,
 			ClientVersioningManager clientVersioningManager,
+			CleanupManager cleanupManager,
 			PulseMediaManagerImpl impl) {
 		lifecycleManager.registerOpenDatabaseHook(impl);
 		contactManager.registerContactHook(impl);
@@ -95,6 +101,9 @@ public class PulseCoreModule {
 				PulseMediaManager.CLIENT_ID,
 				PulseMediaManager.MAJOR_VERSION,
 				PulseMediaManager.MINOR_VERSION, impl);
+		cleanupManager.registerCleanupHook(
+				PulseMediaManager.CLIENT_ID,
+				PulseMediaManager.MAJOR_VERSION, impl);
 		return impl;
 	}
 

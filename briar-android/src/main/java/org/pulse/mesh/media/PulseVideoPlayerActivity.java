@@ -9,26 +9,37 @@ import android.widget.Toast;
 import android.widget.VideoView;
 
 import org.briarproject.briar.R;
+import org.briarproject.briar.android.activity.ActivityComponent;
+import org.briarproject.briar.android.activity.BriarActivity;
 
 import java.io.File;
+import java.io.IOException;
 
-import androidx.annotation.Nullable;
-import androidx.appcompat.app.AppCompatActivity;
+import javax.annotation.Nullable;
 
 /**
  * Integrated local MP4 player for Pulse chat and group videos.
- * Preserves playback across screen rotation via manifest configChanges.
+ * Extends {@link BriarActivity} to enforce app lock/PIN protection and validates that
+ * the requested video path resolves canonically within {@code files/pulse_videos/}.
  */
-public class PulseVideoPlayerActivity extends AppCompatActivity {
+public class PulseVideoPlayerActivity extends BriarActivity {
 
 	public static final String EXTRA_VIDEO_PATH = "pulse_video_path";
 	public static final String EXTRA_VIDEO_TITLE = "pulse_video_title";
+	private static final String PULSE_VIDEOS_DIR = "pulse_videos";
 
+	@Nullable
 	private VideoView videoView;
 	private int savedPositionMs = 0;
+	private boolean videoPrepared = false;
 
 	@Override
-	protected void onCreate(@Nullable Bundle savedInstanceState) {
+	public void injectActivity(ActivityComponent component) {
+		component.inject(this);
+	}
+
+	@Override
+	public void onCreate(@Nullable Bundle savedInstanceState) {
 		super.onCreate(savedInstanceState);
 		setContentView(R.layout.activity_pulse_video_player);
 
@@ -43,7 +54,8 @@ public class PulseVideoPlayerActivity extends AppCompatActivity {
 		btnClose.setOnClickListener(v -> finish());
 
 		videoView = findViewById(R.id.pulseVideoView);
-		if (path == null || !new File(path).exists()) {
+		File safeFile = resolveSafeVideoFile(getFilesDir(), path);
+		if (safeFile == null) {
 			Toast.makeText(this, R.string.pulse_video_missing, Toast.LENGTH_SHORT).show();
 			finish();
 			return;
@@ -52,8 +64,9 @@ public class PulseVideoPlayerActivity extends AppCompatActivity {
 		MediaController controller = new MediaController(this);
 		controller.setAnchorView(videoView);
 		videoView.setMediaController(controller);
-		videoView.setVideoURI(Uri.fromFile(new File(path)));
+		videoView.setVideoURI(Uri.fromFile(safeFile));
 		videoView.setOnPreparedListener(mp -> {
+			videoPrepared = true;
 			if (savedPositionMs > 0) {
 				videoView.seekTo(savedPositionMs);
 			}
@@ -66,11 +79,59 @@ public class PulseVideoPlayerActivity extends AppCompatActivity {
 	}
 
 	@Override
+	public void onResume() {
+		super.onResume();
+		if (videoView != null && videoPrepared && !videoView.isPlaying()) {
+			if (savedPositionMs > 0) {
+				videoView.seekTo(savedPositionMs);
+			}
+			videoView.start();
+		}
+	}
+
+	@Override
 	protected void onPause() {
 		super.onPause();
 		if (videoView != null && videoView.isPlaying()) {
 			savedPositionMs = videoView.getCurrentPosition();
 			videoView.pause();
+		}
+	}
+
+	@Override
+	protected void onDestroy() {
+		if (videoView != null) {
+			try {
+				videoView.stopPlayback();
+			} catch (Throwable ignored) {
+			}
+		}
+		super.onDestroy();
+	}
+
+	/**
+	 * Resolves {@code requestedPath} canonically and ensures it resides inside
+	 * {@code <filesDir>/pulse_videos/} and is an existing regular file.
+	 */
+	@Nullable
+	public static File resolveSafeVideoFile(@Nullable File filesDir,
+			@Nullable String requestedPath) {
+		if (filesDir == null || requestedPath == null || requestedPath.trim().isEmpty()) {
+			return null;
+		}
+		try {
+			File allowedDir = new File(filesDir, PULSE_VIDEOS_DIR).getCanonicalFile();
+			File candidate = new File(requestedPath).getCanonicalFile();
+			String allowedPrefix = allowedDir.getPath();
+			if (!allowedPrefix.endsWith(File.separator)) {
+				allowedPrefix = allowedPrefix + File.separator;
+			}
+			if (!candidate.getPath().startsWith(allowedPrefix)) {
+				return null;
+			}
+			return candidate.isFile() ? candidate : null;
+		} catch (IOException e) {
+			return null;
 		}
 	}
 }
