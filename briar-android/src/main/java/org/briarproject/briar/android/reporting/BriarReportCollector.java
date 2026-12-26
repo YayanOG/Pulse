@@ -127,8 +127,10 @@ class BriarReportCollector {
 		if (SDK_INT >= 28) {
 			UsageStatsManager usageStatsManager = (UsageStatsManager)
 					ctx.getSystemService(USAGE_STATS_SERVICE);
-			deviceInfo.add("AppStandbyBucket",
-					usageStatsManager.getAppStandbyBucket());
+			if (usageStatsManager != null) {
+				deviceInfo.add("AppStandbyBucket",
+						usageStatsManager.getAppStandbyBucket());
+			}
 		}
 		return new ReportItem("DeviceInfo", R.string.dev_report_device_info,
 				deviceInfo);
@@ -248,8 +250,12 @@ class BriarReportCollector {
 
 		// Is wifi enabled?
 		WifiManager wm = getSystemService(ctx, WifiManager.class);
-		boolean wifiEnabled = wm != null &&
-				wm.getWifiState() == WIFI_STATE_ENABLED;
+		boolean wifiEnabled = false;
+		try {
+			wifiEnabled = wm != null &&
+					wm.getWifiState() == WIFI_STATE_ENABLED;
+		} catch (SecurityException ignored) {
+		}
 		connectivityInfo.add("WifiEnabled", wifiEnabled);
 
 		// Is wifi direct supported?
@@ -257,21 +263,24 @@ class BriarReportCollector {
 		connectivityInfo.add("WiFiDirectSupported", wifiDirect);
 
 		if (wm != null) {
-			WifiInfo wifiInfo = wm.getConnectionInfo();
-			if (wifiInfo != null) {
-				int ip = wifiInfo.getIpAddress(); // Nice API, Google
-				byte[] ipBytes = new byte[4];
-				ipBytes[0] = (byte) (ip & 0xFF);
-				ipBytes[1] = (byte) ((ip >> 8) & 0xFF);
-				ipBytes[2] = (byte) ((ip >> 16) & 0xFF);
-				ipBytes[3] = (byte) ((ip >> 24) & 0xFF);
-				try {
-					InetAddress address = InetAddress.getByAddress(ipBytes);
-					connectivityInfo.add("WiFiAddress",
-							scrubInetAddress(address));
-				} catch (UnknownHostException ignored) {
-					// Should only be thrown if address has illegal length
+			try {
+				WifiInfo wifiInfo = wm.getConnectionInfo();
+				if (wifiInfo != null) {
+					int ip = wifiInfo.getIpAddress(); // Nice API, Google
+					byte[] ipBytes = new byte[4];
+					ipBytes[0] = (byte) (ip & 0xFF);
+					ipBytes[1] = (byte) ((ip >> 8) & 0xFF);
+					ipBytes[2] = (byte) ((ip >> 16) & 0xFF);
+					ipBytes[3] = (byte) ((ip >> 24) & 0xFF);
+					try {
+						InetAddress address = InetAddress.getByAddress(ipBytes);
+						connectivityInfo.add("WiFiAddress",
+								scrubInetAddress(address));
+					} catch (UnknownHostException ignored) {
+						// Should only be thrown if address has illegal length
+					}
 				}
+			} catch (SecurityException ignored) {
 			}
 		}
 
@@ -283,16 +292,22 @@ class BriarReportCollector {
 			connectivityInfo.add("BluetoothAvailable", true);
 
 			// Is Bluetooth enabled?
-			boolean btEnabled = hasBtConnectPermission(ctx) && bt.isEnabled();
+			boolean btEnabled = false;
 			try {
-				btEnabled = btEnabled && !isNullOrEmpty(bt.getAddress());
+				btEnabled = hasBtConnectPermission(ctx) && bt.isEnabled()
+						&& !isNullOrEmpty(bt.getAddress());
 			} catch (SecurityException ignored) {
 			}
 			connectivityInfo.add("BluetoothEnabled", btEnabled);
 
 			// Is Bluetooth connectable?
-			int scanMode = areBluetoothPermissionsGranted(ctx) ?
-					bt.getScanMode() : -1;
+			int scanMode = -1;
+			try {
+				if (areBluetoothPermissionsGranted(ctx)) {
+					scanMode = bt.getScanMode();
+				}
+			} catch (SecurityException ignored) {
+			}
 			boolean btConnectable = scanMode == SCAN_MODE_CONNECTABLE ||
 					scanMode == SCAN_MODE_CONNECTABLE_DISCOVERABLE;
 			connectivityInfo.add("BluetoothConnectable", btConnectable);
@@ -303,9 +318,14 @@ class BriarReportCollector {
 			connectivityInfo.add("BluetoothDiscoverable", btDiscoverable);
 
 			// Is Bluetooth LE scanning and advertising supported?
-			boolean btLeScan = bt.getBluetoothLeScanner() != null;
+			boolean btLeScan = false;
+			boolean btLeAdvertise = false;
+			try {
+				btLeScan = bt.getBluetoothLeScanner() != null;
+				btLeAdvertise = bt.getBluetoothLeAdvertiser() != null;
+			} catch (Exception ignored) {
+			}
 			connectivityInfo.add("BluetoothLeScanningSupported", btLeScan);
-			boolean btLeAdvertise = bt.getBluetoothLeAdvertiser() != null;
 			connectivityInfo.add("BluetoothLeAdvertisingSupported",
 					btLeAdvertise);
 

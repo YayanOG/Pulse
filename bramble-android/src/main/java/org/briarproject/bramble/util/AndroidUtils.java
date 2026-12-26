@@ -134,6 +134,8 @@ public class AndroidUtils {
 			return null;
 		} catch (SecurityException e) {
 			return null;
+		} catch (Throwable t) {
+			return null;
 		}
 	}
 

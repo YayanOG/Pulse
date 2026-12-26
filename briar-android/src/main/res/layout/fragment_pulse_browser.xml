@@ -11,76 +11,71 @@
 		android:layout_height="match_parent"
 		android:orientation="vertical">
 
-		<!-- Live Mesh Network Monitor Bar -->
+		<!-- Compact Discreet Mesh Status Bar -->
 		<com.google.android.material.card.MaterialCardView
 			android:id="@+id/cardMeshMonitor"
 			android:layout_width="match_parent"
 			android:layout_height="wrap_content"
-			android:layout_margin="8dp"
+			android:layout_marginStart="8dp"
+			android:layout_marginTop="4dp"
+			android:layout_marginEnd="8dp"
+			android:layout_marginBottom="4dp"
 			app:cardBackgroundColor="@color/card_background"
-			app:cardCornerRadius="10dp"
-			app:cardElevation="2dp">
+			app:cardCornerRadius="8dp"
+			app:cardElevation="1dp">
 
 			<LinearLayout
 				android:layout_width="match_parent"
 				android:layout_height="wrap_content"
-				android:orientation="vertical"
-				android:padding="10dp">
+				android:gravity="center_vertical"
+				android:orientation="horizontal"
+				android:paddingStart="10dp"
+				android:paddingTop="4dp"
+				android:paddingEnd="8dp"
+				android:paddingBottom="4dp">
 
-				<LinearLayout
-					android:layout_width="match_parent"
+				<TextView
+					android:id="@+id/tvMeshNodes"
+					android:layout_width="wrap_content"
 					android:layout_height="wrap_content"
-					android:gravity="center_vertical"
-					android:orientation="horizontal">
+					android:text="@string/pulse_monitor_nodes"
+					android:textSize="11sp"
+					android:textStyle="bold" />
 
-					<TextView
-						android:id="@+id/tvMeshNodes"
-						android:layout_width="0dp"
-						android:layout_height="wrap_content"
-						android:layout_weight="1"
-						android:text="@string/pulse_monitor_nodes"
-						android:textSize="12sp"
-						android:textStyle="bold" />
-
-					<TextView
-						android:id="@+id/tvMeshLinkType"
-						android:layout_width="wrap_content"
-						android:layout_height="wrap_content"
-						android:text="@string/pulse_monitor_link_none"
-						android:textColor="@color/briar_accent"
-						android:textSize="12sp"
-						android:textStyle="bold" />
-				</LinearLayout>
-
-				<LinearLayout
-					android:layout_width="match_parent"
+				<TextView
+					android:id="@+id/tvMeshLinkType"
+					android:layout_width="0dp"
 					android:layout_height="wrap_content"
-					android:layout_marginTop="4dp"
-					android:gravity="center_vertical"
-					android:orientation="horizontal">
+					android:layout_marginStart="8dp"
+					android:layout_weight="1"
+					android:ellipsize="end"
+					android:maxLines="1"
+					android:text="@string/pulse_monitor_link_none"
+					android:textColor="@color/briar_accent"
+					android:textSize="11sp"
+					android:textStyle="bold" />
 
-					<TextView
-						android:id="@+id/tvRaidSpeed"
-						android:layout_width="0dp"
-						android:layout_height="wrap_content"
-						android:layout_weight="1"
-						android:textSize="12sp" />
+				<TextView
+					android:id="@+id/tvRaidSpeed"
+					android:layout_width="wrap_content"
+					android:layout_height="wrap_content"
+					android:visibility="gone" />
 
-					<com.google.android.material.switchmaterial.SwitchMaterial
-						android:id="@+id/switchShareInternet"
-						android:layout_width="wrap_content"
-						android:layout_height="wrap_content"
-						android:text="@string/pulse_share_internet"
-						android:textSize="12sp" />
+				<com.google.android.material.switchmaterial.SwitchMaterial
+					android:id="@+id/switchShareInternet"
+					android:layout_width="wrap_content"
+					android:layout_height="wrap_content"
+					android:minHeight="32dp"
+					android:text="@string/pulse_share_internet"
+					android:textSize="11sp" />
 
-					<com.google.android.material.button.MaterialButton
-						android:id="@+id/btnOpenBaseStation"
-						style="@style/BriarButtonFlat.Positive.Tiny"
-						android:layout_width="wrap_content"
-						android:layout_height="wrap_content"
-						android:layout_marginStart="6dp"
-						android:text="@string/pulse_open_base_station" />
-				</LinearLayout>
+				<com.google.android.material.button.MaterialButton
+					android:id="@+id/btnOpenBaseStation"
+					style="@style/BriarButtonFlat.Positive.Tiny"
+					android:layout_width="wrap_content"
+					android:layout_height="wrap_content"
+					android:layout_marginStart="4dp"
+					android:text="@string/pulse_open_base_station" />
 			</LinearLayout>
 		</com.google.android.material.card.MaterialCardView>
 

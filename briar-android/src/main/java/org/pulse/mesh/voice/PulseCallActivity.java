@@ -20,9 +20,12 @@ import org.briarproject.briar.android.activity.ActivityComponent;
 import org.briarproject.briar.android.activity.BriarActivity;
 import org.briarproject.nullsafety.MethodsNotNullByDefault;
 import org.briarproject.nullsafety.ParametersNotNullByDefault;
+import org.pulse.mesh.net.PulseMeshCoordinator;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 import javax.annotation.Nullable;
 import javax.inject.Inject;
@@ -44,6 +47,8 @@ public class PulseCallActivity extends BriarActivity {
 
 	@Inject
 	PulseVoiceSessionManager voiceSessionManager;
+	@Inject
+	PulseMeshCoordinator meshCoordinator;
 
 	private TextView tvCallModeBadge;
 	private TextView tvCallTitle;
@@ -60,21 +65,33 @@ public class PulseCallActivity extends BriarActivity {
 	private MaterialButton btnHangup;
 
 	private boolean pendingAcceptAfterPerm = false;
-	private final ActivityResultLauncher<String> micPermLauncher =
-			registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
-				if (granted) {
-					if (pendingAcceptAfterPerm) {
-						pendingAcceptAfterPerm = false;
-						BriarService.updateMicrophoneForegroundType(true);
-						voiceSessionManager.acceptIncomingCall();
-					}
-					refreshUi();
-				} else {
-					pendingAcceptAfterPerm = false;
-					Toast.makeText(this, R.string.pulse_mic_permission_needed,
-							Toast.LENGTH_LONG).show();
-				}
-			});
+	private final ActivityResultLauncher<String[]> callPermLauncher =
+			registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(),
+					results -> {
+						boolean btGranted = isGranted(results, Manifest.permission.BLUETOOTH_CONNECT)
+								|| isGranted(results, Manifest.permission.BLUETOOTH_SCAN)
+								|| isGranted(results, Manifest.permission.BLUETOOTH_ADVERTISE);
+						if (btGranted) {
+							meshCoordinator.refreshTransports();
+						}
+						boolean micGranted = ContextCompat.checkSelfPermission(
+								this, Manifest.permission.RECORD_AUDIO)
+								== PackageManager.PERMISSION_GRANTED;
+						if (pendingAcceptAfterPerm) {
+							pendingAcceptAfterPerm = false;
+							if (micGranted) {
+								BriarService.updateMicrophoneForegroundType(true);
+								voiceSessionManager.acceptIncomingCall();
+							} else {
+								Toast.makeText(this, R.string.pulse_mic_permission_needed,
+										Toast.LENGTH_LONG).show();
+							}
+						} else if (!micGranted && results.containsKey(Manifest.permission.RECORD_AUDIO)) {
+							Toast.makeText(this, R.string.pulse_mic_permission_needed,
+									Toast.LENGTH_LONG).show();
+						}
+						refreshUi();
+					});
 
 	private final PulseVoiceSessionManager.VoiceUiListener uiListener =
 			() -> runOnUiThreadUnlessDestroyed(this::refreshUi);
@@ -113,11 +130,15 @@ public class PulseCallActivity extends BriarActivity {
 		btnHangup = findViewById(R.id.btnCallHangup);
 
 		btnAccept.setOnClickListener(v -> {
+			List<String> missing = collectMissingCallPermissions();
 			if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
 					!= PackageManager.PERMISSION_GRANTED) {
 				pendingAcceptAfterPerm = true;
-				micPermLauncher.launch(Manifest.permission.RECORD_AUDIO);
+				callPermLauncher.launch(missing.toArray(new String[0]));
 				return;
+			}
+			if (!missing.isEmpty()) {
+				callPermLauncher.launch(missing.toArray(new String[0]));
 			}
 			BriarService.updateMicrophoneForegroundType(true);
 			voiceSessionManager.acceptIncomingCall();
@@ -140,13 +161,39 @@ public class PulseCallActivity extends BriarActivity {
 			finish();
 		});
 
-		if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-				!= PackageManager.PERMISSION_GRANTED
-				&& voiceSessionManager.getCallState() != PulseVoiceSessionManager.CallState.RINGING_INCOMING) {
-			micPermLauncher.launch(Manifest.permission.RECORD_AUDIO);
+		if (voiceSessionManager.getCallState() != PulseVoiceSessionManager.CallState.RINGING_INCOMING) {
+			List<String> missing = collectMissingCallPermissions();
+			if (!missing.isEmpty()) {
+				callPermLauncher.launch(missing.toArray(new String[0]));
+			}
 		}
 		handleActionIntent(getIntent());
 		refreshUi();
+	}
+
+	private List<String> collectMissingCallPermissions() {
+		List<String> missing = new ArrayList<>();
+		if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+				!= PackageManager.PERMISSION_GRANTED) {
+			missing.add(Manifest.permission.RECORD_AUDIO);
+		}
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+			addIfMissing(missing, Manifest.permission.BLUETOOTH_CONNECT);
+			addIfMissing(missing, Manifest.permission.BLUETOOTH_SCAN);
+			addIfMissing(missing, Manifest.permission.BLUETOOTH_ADVERTISE);
+		}
+		return missing;
+	}
+
+	private void addIfMissing(List<String> list, String perm) {
+		if (ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED) {
+			list.add(perm);
+		}
+	}
+
+	private static boolean isGranted(Map<String, Boolean> results, String perm) {
+		Boolean v = results.get(perm);
+		return v != null && v;
 	}
 
 	@Override
@@ -161,11 +208,15 @@ public class PulseCallActivity extends BriarActivity {
 		if (intent == null) return;
 		String action = intent.getAction();
 		if (ACTION_ANSWER_CALL.equals(action)) {
+			List<String> missing = collectMissingCallPermissions();
 			if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
 					!= PackageManager.PERMISSION_GRANTED) {
 				pendingAcceptAfterPerm = true;
-				micPermLauncher.launch(Manifest.permission.RECORD_AUDIO);
+				callPermLauncher.launch(missing.toArray(new String[0]));
 			} else {
+				if (!missing.isEmpty()) {
+					callPermLauncher.launch(missing.toArray(new String[0]));
+				}
 				BriarService.updateMicrophoneForegroundType(true);
 				voiceSessionManager.acceptIncomingCall();
 			}

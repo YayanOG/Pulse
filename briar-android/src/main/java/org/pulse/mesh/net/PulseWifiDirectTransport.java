@@ -552,7 +552,8 @@ public class PulseWifiDirectTransport {
 			f.addAction(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION);
 			f.addAction(WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION);
 			f.addAction(WifiManager.WIFI_STATE_CHANGED_ACTION);
-			AndroidUtils.registerReceiver(app, p2pReceiver, f, false);
+			// System Wi-Fi / P2P broadcasts require RECEIVER_EXPORTED on Android 13-17
+			AndroidUtils.registerReceiver(app, p2pReceiver, f, true);
 		} catch (Exception ignored) {
 		}
 	}

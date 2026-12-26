@@ -156,6 +156,25 @@ abstract class AbstractBluetoothPlugin<S, SS> implements BluetoothPlugin,
 	}
 
 	@Override
+	public boolean canAcceptBridgeConnection(String uuid) {
+		return getBridgeRejectionReason(uuid) == null;
+	}
+
+	@Override
+	@Nullable
+	public String getBridgeRejectionReason(String uuid) {
+		String localUuid = contactConnectionsUuid;
+		if (localUuid != null && !uuid.equals(localUuid)) {
+			return "No matching local Bramble UUID";
+		}
+		if (getState() != ACTIVE || localUuid == null
+				|| !connectionLimiter.canOpenContactConnection()) {
+			return "Bramble bridge temporarily unavailable";
+		}
+		return null;
+	}
+
+	@Override
 	public boolean acceptBridgeConnection(String uuid,
 			DuplexTransportConnection conn) {
 		if (getState() != ACTIVE) return false;
@@ -166,6 +185,16 @@ abstract class AbstractBluetoothPlugin<S, SS> implements BluetoothPlugin,
 		setEverConnected();
 		callback.handleConnection(conn);
 		return true;
+	}
+
+	@Override
+	public void onBridgeConnectionClosed(DuplexTransportConnection conn) {
+		connectionLimiter.connectionClosed(conn);
+	}
+
+	@Override
+	public void onMeshPeerAvailable() {
+		backoff.reset();
 	}
 
 	AbstractBluetoothPlugin(BluetoothConnectionLimiter connectionLimiter,
@@ -469,10 +498,16 @@ abstract class AbstractBluetoothPlugin<S, SS> implements BluetoothPlugin,
 		if (!connectionLimiter.canOpenContactConnection()) return null;
 		String uuid = p.get(PROP_UUID);
 		if (isNullOrEmpty(uuid)) return null;
-		String address = p.get(PROP_ADDRESS);
+		MeshBridgeConnector bridgeConnector = getMeshBridgeConnector();
 		DuplexTransportConnection conn = null;
-		if (!isNullOrEmpty(address)) {
-			conn = connect(address, uuid);
+		if (bridgeConnector != null) {
+			conn = bridgeConnector.openBridgeConnection(uuid);
+		}
+		if (conn == null) {
+			String address = p.get(PROP_ADDRESS);
+			if (!isNullOrEmpty(address)) {
+				conn = connect(address, uuid);
+			}
 		}
 		if (conn == null) {
 			conn = connectToUnknownAddress(uuid);

@@ -2,6 +2,8 @@ package org.pulse.mesh;
 
 import android.app.Application;
 
+import org.briarproject.bramble.api.connection.ConnectionManager;
+import org.briarproject.bramble.api.connection.ConnectionRegistry;
 import org.briarproject.bramble.api.event.EventBus;
 import org.briarproject.bramble.api.identity.IdentityManager;
 import org.briarproject.bramble.api.lifecycle.LifecycleManager;
@@ -50,11 +52,14 @@ public class PulseMeshModule {
 			PluginManager pluginManager,
 			IdentityManager identityManager,
 			CryptoComponent crypto,
-			ContactManager contactManager) {
+			ContactManager contactManager,
+			ConnectionManager connectionManager,
+			ConnectionRegistry connectionRegistry) {
 		PulseMeshCoordinator coordinator = new PulseMeshCoordinator(
 				app, eventBus, router, communityServerManager, dtnManager,
 				capabilityManager, pulsePreferences, batteryManager,
-				pluginManager, identityManager, crypto, contactManager);
+				pluginManager, identityManager, crypto, contactManager,
+				connectionManager, connectionRegistry);
 		lifecycleManager.registerService(coordinator);
 		return coordinator;
 	}

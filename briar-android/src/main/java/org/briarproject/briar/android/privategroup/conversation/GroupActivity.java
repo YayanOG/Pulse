@@ -127,6 +127,13 @@ public class GroupActivity extends
 	private final ActivityResultLauncher<String> mediaContentLauncher =
 			registerForActivityResult(new ActivityResultContracts.GetContent(),
 					this::onSingleVideoChosen);
+	private boolean btMeshPermsRequested = false;
+	private final ActivityResultLauncher<String[]> btMeshPermLauncher =
+			registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(),
+					map -> {
+						pulseMeshCoordinator.refreshTransports();
+						pulseMeshCoordinator.wakeMeshAndBridgeForMessaging();
+					});
 	private final ActivityResultLauncher<String> micPermissionLauncher =
 			registerForActivityResult(new ActivityResultContracts.RequestPermission(),
 					granted -> {
@@ -455,7 +462,22 @@ public class GroupActivity extends
 		});
 	}
 
+	private void ensureBluetoothMeshPermissionsRequested() {
+		if (android.os.Build.VERSION.SDK_INT >= 31
+				&& !btMeshPermsRequested
+				&& !org.briarproject.briar.android.util.PermissionUtils
+						.areBluetoothPermissionsGranted(this)) {
+			btMeshPermsRequested = true;
+			btMeshPermLauncher.launch(new String[] {
+					Manifest.permission.BLUETOOTH_ADVERTISE,
+					Manifest.permission.BLUETOOTH_CONNECT,
+					Manifest.permission.BLUETOOTH_SCAN
+			});
+		}
+	}
+
 	private void requestGroupLiveCall() {
+		ensureBluetoothMeshPermissionsRequested();
 		if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
 				!= PackageManager.PERMISSION_GRANTED) {
 			pendingGroupLiveCallAfterMic = true;
@@ -479,6 +501,7 @@ public class GroupActivity extends
 			closeGroupVoicePanel();
 			return;
 		}
+		ensureBluetoothMeshPermissionsRequested();
 		if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
 				!= PackageManager.PERMISSION_GRANTED) {
 			micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO);
@@ -606,6 +629,7 @@ public class GroupActivity extends
 	@Override
 	public LiveData<SendState> onSendClick(@Nullable String text,
 			List<AttachmentHeader> headers, long expectedAutoDeleteTimer) {
+		ensureBluetoothMeshPermissionsRequested();
 		pulseMeshCoordinator.wakeMeshAndBridgeForMessaging();
 		return super.onSendClick(text, headers, expectedAutoDeleteTimer);
 	}

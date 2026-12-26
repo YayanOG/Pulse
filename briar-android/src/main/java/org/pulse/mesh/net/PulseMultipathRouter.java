@@ -158,6 +158,7 @@ public class PulseMultipathRouter {
 		this.directFirewall.setDnsResolver(adGuardDnsResolver);
 		this.directClient = new OkHttpClient.Builder()
 				.dns(wrapFirewallDns(adGuardDnsResolver))
+				.addNetworkInterceptor(this::validateHopAgainstFirewall)
 				.connectTimeout(15, TimeUnit.SECONDS)
 				.readTimeout(30, TimeUnit.SECONDS)
 				.followRedirects(true)
@@ -169,10 +170,25 @@ public class PulseMultipathRouter {
 		this.adGuardDnsResolver = null;
 		this.directClient = new OkHttpClient.Builder()
 				.dns(wrapFirewallDns(Dns.SYSTEM))
+				.addNetworkInterceptor(this::validateHopAgainstFirewall)
 				.connectTimeout(15, TimeUnit.SECONDS)
 				.readTimeout(30, TimeUnit.SECONDS)
 				.followRedirects(true)
 				.build();
+	}
+
+	private Response validateHopAgainstFirewall(okhttp3.Interceptor.Chain chain)
+			throws IOException {
+		PrivateNetworkFirewall fw = directFirewall;
+		if (fw != null) {
+			okhttp3.HttpUrl u = chain.request().url();
+			try {
+				fw.validateHostAndPort(u.host(), u.port());
+			} catch (SecurityException se) {
+				throw new IOException("Blocked by PrivateNetworkFirewall: " + se.getMessage(), se);
+			}
+		}
+		return chain.proceed(chain.request());
 	}
 
 	void setDirectFirewall(@Nullable PrivateNetworkFirewall firewall) {

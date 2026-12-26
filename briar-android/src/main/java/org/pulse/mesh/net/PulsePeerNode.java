@@ -121,12 +121,27 @@ public class PulsePeerNode implements Closeable {
 			return false;
 		}
 
+		@Nullable
+		default String getBrambleBridgeRejectionReason(String uuid) {
+			return canAcceptBrambleBridgeTunnel(uuid)
+					? null : "No matching local Bramble UUID";
+		}
+
 		default boolean onBrambleBridgeTunnel(PulsePeerNode peer, String uuid, TunnelSocket socket) {
+			return false;
+		}
+
+		default boolean canAcceptDirectBrambleBridge(PulsePeerNode peer) {
+			return false;
+		}
+
+		default boolean onDirectBrambleBridgeTunnel(PulsePeerNode peer, TunnelSocket socket) {
 			return false;
 		}
 	}
 
 	public static final String BRAMBLE_BRIDGE_HOST_PREFIX = "__pulse_bramble__:";
+	public static final String BRAMBLE_BRIDGE_DIRECT_HOST = "__pulse_bramble_direct__";
 
 	public interface DisconnectListener {
 		void onPeerDisconnected(PulsePeerNode peer);
@@ -586,10 +601,28 @@ public class PulsePeerNode implements Closeable {
 					String host = new String(hb, StandardCharsets.UTF_8);
 					int port = buf.getInt();
 
+					if (BRAMBLE_BRIDGE_DIRECT_HOST.equals(host)) {
+						if (!relayPolicy.canAcceptDirectBrambleBridge(this)) {
+							sendConnectResult(streamId, false, "Direct Bramble bridge unavailable");
+							return;
+						}
+						TunnelSocket bridgeSock = new TunnelSocket(streamId);
+						incomingBridgeTunnels.put(streamId, bridgeSock);
+						sendConnectResult(streamId, true, "OK");
+						if (relayPolicy.onDirectBrambleBridgeTunnel(this, bridgeSock)) {
+							keepBridgeOpen = true;
+						} else {
+							incomingBridgeTunnels.remove(streamId);
+							bridgeSock.close();
+						}
+						return;
+					}
+
 					if (host.startsWith(BRAMBLE_BRIDGE_HOST_PREFIX)) {
 						String uuid = host.substring(BRAMBLE_BRIDGE_HOST_PREFIX.length());
-						if (!relayPolicy.canAcceptBrambleBridgeTunnel(uuid)) {
-							sendConnectResult(streamId, false, "No matching local Bramble UUID");
+						String rejectReason = relayPolicy.getBrambleBridgeRejectionReason(uuid);
+						if (rejectReason != null) {
+							sendConnectResult(streamId, false, rejectReason);
 							return;
 						}
 						TunnelSocket bridgeSock = new TunnelSocket(streamId);
@@ -933,6 +966,10 @@ public class PulsePeerNode implements Closeable {
 
 	public boolean isConnected() {
 		return !closed.get();
+	}
+
+	public int getActiveTunnelCount() {
+		return clientTunnels.size() + incomingBridgeTunnels.size() + relaySessions.size();
 	}
 
 	@Override
@@ -1282,7 +1319,11 @@ public class PulsePeerNode implements Closeable {
 		@Override
 		public void shutdownOutput() {
 			outputShutdown.set(true);
-			close();
+		}
+
+		@Override
+		public boolean isOutputShutdown() {
+			return outputShutdown.get();
 		}
 
 		@Override

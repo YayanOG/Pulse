@@ -117,6 +117,7 @@ public class PulseBluetoothTransport {
 	private volatile PulseBatteryManager.PowerTier powerTier =
 			PulseBatteryManager.PowerTier.LOW_POWER_BACKGROUND;
 	private volatile long lastScanStartMs = 0L;
+	private volatile int activeScanMode = -1;
 
 	private final Set<String> activeConnections = Collections.newSetFromMap(new ConcurrentHashMap<>());
 	private final Set<String> pendingBleFallbacks = Collections.newSetFromMap(new ConcurrentHashMap<>());
@@ -188,11 +189,36 @@ public class PulseBluetoothTransport {
 		Log.i(TAG, "Bluetooth PowerTier updated -> " + tier);
 		if (!running.get() || pausedForBriar.get() || yieldedForBrambleSync.get()) return;
 		scheduler.execute(() -> {
-			stopBleDiscoveryInternal();
+			if (!running.get() || pausedForBriar.get() || yieldedForBrambleSync.get()) return;
 			refreshBleAdvertising();
-			scheduleScanCycle();
+			if (shouldRestartScannerForTier(tier, activeScanMode, scanCallback != null)) {
+				stopBleScanOnly();
+				scheduleScanCycle();
+			}
 			scheduleBondedProbeIfNeeded();
 		});
+	}
+
+	static int targetScanModeForTier(@Nullable PulseBatteryManager.PowerTier tier) {
+		return tier == PulseBatteryManager.PowerTier.LOW_POWER_BACKGROUND
+				? ScanSettings.SCAN_MODE_LOW_POWER
+				: ScanSettings.SCAN_MODE_BALANCED;
+	}
+
+	public static boolean shouldRestartScannerForTier(
+			@Nullable PulseBatteryManager.PowerTier newTier,
+			int currentActiveScanMode,
+			boolean hasActiveScanner) {
+		if (!hasActiveScanner) return true;
+		if (newTier == PulseBatteryManager.PowerTier.LOW_POWER_BACKGROUND) return true;
+		return currentActiveScanMode != targetScanModeForTier(newTier);
+	}
+
+	public static long computeScanThrottleRetryDelayMs(long nowMs, long lastStartMs) {
+		if (lastStartMs <= 0L) return 0L;
+		long elapsed = nowMs - lastStartMs;
+		if (elapsed >= MIN_SCAN_RESTART_GAP_MS) return 0L;
+		return (MIN_SCAN_RESTART_GAP_MS - Math.max(0L, elapsed)) + 150L;
 	}
 
 	public void start(int initialFlags) {
@@ -466,6 +492,7 @@ public class PulseBluetoothTransport {
 							advertisingSetCallback = null;
 							currentAdvertisingSet = null;
 							scanCallback = null;
+							activeScanMode = -1;
 							l2capPsm.set(0);
 							activeConnections.clear();
 							cancelScheduledDiscovery();
@@ -493,7 +520,9 @@ public class PulseBluetoothTransport {
 			IntentFilter f = new IntentFilter();
 			f.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
 			f.addAction(BluetoothDevice.ACTION_FOUND);
-			AndroidUtils.registerReceiver(app, btStateReceiver, f, false);
+			// com.android.bluetooth broadcasts from UID 1002 (AID_BLUETOOTH); RECEIVER_EXPORTED is
+			// required on Android 13-17 so system Bluetooth state/discovery intents are not dropped.
+			AndroidUtils.registerReceiver(app, btStateReceiver, f, true);
 		} catch (Exception ignored) {
 		}
 	}
@@ -523,7 +552,7 @@ public class PulseBluetoothTransport {
 				l2capPsm.set(psm);
 				Log.i(TAG, "Pulse BLE L2CAP CoC server listening on dynamic PSM=" + psm);
 				PulseDiagnosticsStore.recordEvent(app, "BT", "L2CAP listening psm=" + psm);
-				if (!pausedForBriar.get() && !yieldedForBrambleSync.get()) {
+				if (!pausedForBriar.get()) {
 					refreshBleAdvertising();
 				}
 				while (running.get() && isAdapterOn(adapter)) {
@@ -783,7 +812,13 @@ public class PulseBluetoothTransport {
 			return;
 		}
 		long now = System.currentTimeMillis();
-		if (now - lastScanStartMs < MIN_SCAN_RESTART_GAP_MS) {
+		long retryDelayMs = computeScanThrottleRetryDelayMs(now, lastScanStartMs);
+		if (retryDelayMs > 0L) {
+			if (dutyCycleFuture != null) {
+				dutyCycleFuture.cancel(false);
+			}
+			dutyCycleFuture = scheduler.schedule(
+					this::scheduleScanCycle, retryDelayMs, TimeUnit.MILLISECONDS);
 			return;
 		}
 		BluetoothAdapter adapter = getAdapter();
@@ -813,15 +848,18 @@ public class PulseBluetoothTransport {
 				public void onScanFailed(int errorCode) {
 					Log.w(TAG, "BLE Scan failed with errorCode=" + errorCode);
 					scanCallback = null;
+					activeScanMode = -1;
 				}
 			};
 			lastScanStartMs = now;
+			activeScanMode = scanMode;
 			scanner.startScan(Collections.singletonList(filter), settings, scanCallback);
 			String modeLabel = scanMode == ScanSettings.SCAN_MODE_LOW_POWER
 					? "SCAN_MODE_LOW_POWER" : "SCAN_MODE_BALANCED";
 			Log.i(TAG, "BLE Scanner ACTIVE mode=" + modeLabel + " tier=" + powerTier);
 		} catch (Exception e) {
 			scanCallback = null;
+			activeScanMode = -1;
 			Log.w(TAG, "Failed to start BLE scanner: " + e.getMessage());
 		}
 	}
@@ -868,7 +906,26 @@ public class PulseBluetoothTransport {
 				try {
 					if (dev.getBondState() == BluetoothDevice.BOND_BONDED
 							&& dev.getType() != BluetoothDevice.DEVICE_TYPE_LE) {
-						if (scheduleRfcommConnect(dev, "rfcomm:" + bleAddr, false, remoteHash)) {
+						if (shouldInitiateBleImmediately(localNodeHash, remoteHash)) {
+							if (scheduleRfcommConnect(dev, "rfcomm:" + bleAddr, false, remoteHash)) {
+								return;
+							}
+						} else if (pendingBleFallbacks.add("rfcomm-fb:" + peerKey)) {
+							scheduler.schedule(() -> {
+								pendingBleFallbacks.remove("rfcomm-fb:" + peerKey);
+								if (!running.get() || pausedForBriar.get() || yieldedForBrambleSync.get()) {
+									return;
+								}
+								if (handler.isNodeHashConnected(remoteHash)
+										|| handler.getConnectedMeshPeerCount() >= MAX_BT_MESH_PEERS) {
+									return;
+								}
+								if (!scheduleRfcommConnect(dev, "rfcomm:" + bleAddr, false, remoteHash)
+										&& Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+										&& remotePsm > 0) {
+									scheduleBleL2capConnect(dev, remotePsm, peerKey, remoteHash);
+								}
+							}, BLE_FOLLOWER_FALLBACK_DELAY_MS, TimeUnit.MILLISECONDS);
 							return;
 						}
 					}
@@ -1066,7 +1123,11 @@ public class PulseBluetoothTransport {
 
 	private synchronized void stopBleScanOnly() {
 		BluetoothAdapter adapter = getAdapter();
-		if (adapter == null) return;
+		if (adapter == null) {
+			scanCallback = null;
+			activeScanMode = -1;
+			return;
+		}
 		try {
 			if (scanCallback != null && hasScanPermission()) {
 				BluetoothLeScanner sc = adapter.getBluetoothLeScanner();
@@ -1075,6 +1136,7 @@ public class PulseBluetoothTransport {
 		} catch (Exception ignored) {
 		} finally {
 			scanCallback = null;
+			activeScanMode = -1;
 		}
 	}
 

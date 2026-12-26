@@ -3,115 +3,143 @@
 	xmlns:app="http://schemas.android.com/apk/res-auto"
 	xmlns:tools="http://schemas.android.com/tools"
 	android:layout_width="match_parent"
-	android:layout_height="match_parent">
+	android:layout_height="match_parent"
+	android:background="@color/window_background">
 
 	<androidx.core.widget.NestedScrollView
 		android:id="@+id/scrollView"
 		android:layout_width="0dp"
 		android:layout_height="0dp"
 		android:fillViewport="true"
-		app:layout_constraintBottom_toTopOf="@+id/acceptButton"
+		app:layout_constraintBottom_toTopOf="@+id/crashBottomBar"
 		app:layout_constraintEnd_toEndOf="parent"
 		app:layout_constraintStart_toStartOf="parent"
 		app:layout_constraintTop_toTopOf="parent">
 
-		<androidx.constraintlayout.widget.ConstraintLayout
+		<LinearLayout
 			android:layout_width="match_parent"
 			android:layout_height="wrap_content"
-			android:layout_margin="@dimen/margin_xlarge">
+			android:gravity="center_horizontal"
+			android:orientation="vertical"
+			android:padding="@dimen/margin_xlarge">
 
 			<androidx.appcompat.widget.AppCompatImageView
 				android:id="@+id/errorIcon"
 				android:layout_width="@dimen/hero_square"
 				android:layout_height="@dimen/hero_square"
-				app:layout_constraintBottom_toTopOf="@+id/crashed"
-				app:layout_constraintEnd_toEndOf="parent"
-				app:layout_constraintStart_toStartOf="parent"
-				app:layout_constraintTop_toTopOf="parent"
-				app:layout_constraintVertical_bias="0.25"
-				app:layout_constraintVertical_chainStyle="packed"
+				android:layout_marginTop="8dp"
 				app:srcCompat="@drawable/ic_crash"
-				app:tint="?attr/colorControlNormal"
+				app:tint="@color/briar_accent"
 				tools:ignore="ContentDescription" />
 
 			<TextView
 				android:id="@+id/crashed"
 				android:layout_width="match_parent"
 				android:layout_height="wrap_content"
-				android:layout_marginTop="@dimen/margin_xlarge"
+				android:layout_marginTop="16dp"
 				android:gravity="center"
 				android:text="@string/briar_crashed"
-				android:textAppearance="@style/TextAppearance.MaterialComponents.Headline5"
-				app:layout_constraintBottom_toTopOf="@+id/fault"
-				app:layout_constraintEnd_toEndOf="parent"
-				app:layout_constraintStart_toStartOf="parent"
-				app:layout_constraintTop_toBottomOf="@+id/errorIcon" />
+				android:textAppearance="@style/TextAppearance.MaterialComponents.Headline6"
+				android:textStyle="bold" />
 
 			<TextView
 				android:id="@+id/fault"
 				android:layout_width="match_parent"
 				android:layout_height="wrap_content"
-				android:layout_marginTop="@dimen/margin_xlarge"
+				android:layout_marginTop="10dp"
 				android:gravity="center"
 				android:text="@string/not_your_fault"
-				android:textAppearance="@style/TextAppearance.MaterialComponents.Body1"
-				app:layout_constraintBottom_toTopOf="@+id/pleaseSend"
-				app:layout_constraintEnd_toEndOf="parent"
-				app:layout_constraintStart_toStartOf="parent"
-				app:layout_constraintTop_toBottomOf="@+id/crashed" />
-
-			<TextView
-				android:id="@+id/pleaseSend"
-				android:layout_width="match_parent"
-				android:layout_height="wrap_content"
-				android:layout_marginTop="@dimen/margin_large"
-				android:gravity="center"
-				android:text="@string/please_send_report"
-				android:textAppearance="@style/TextAppearance.MaterialComponents.Body1"
-				app:layout_constraintBottom_toTopOf="@+id/encrypted"
-				app:layout_constraintEnd_toEndOf="parent"
-				app:layout_constraintStart_toStartOf="parent"
-				app:layout_constraintTop_toBottomOf="@+id/fault" />
+				android:textAppearance="@style/TextAppearance.MaterialComponents.Body2" />
 
 			<TextView
 				android:id="@+id/encrypted"
 				android:layout_width="match_parent"
 				android:layout_height="wrap_content"
-				android:layout_marginTop="@dimen/margin_large"
+				android:layout_marginTop="6dp"
 				android:gravity="center"
 				android:text="@string/report_is_encrypted"
-				android:textAppearance="@style/TextAppearance.MaterialComponents.Body1"
-				app:layout_constraintBottom_toBottomOf="parent"
-				app:layout_constraintEnd_toEndOf="parent"
-				app:layout_constraintStart_toStartOf="parent"
-				app:layout_constraintTop_toBottomOf="@+id/pleaseSend" />
+				android:textAppearance="@style/TextAppearance.MaterialComponents.Body2"
+				android:textColor="@color/briar_accent" />
 
-		</androidx.constraintlayout.widget.ConstraintLayout>
+			<TextView
+				android:id="@+id/pleaseSend"
+				android:layout_width="match_parent"
+				android:layout_height="wrap_content"
+				android:layout_marginTop="6dp"
+				android:gravity="center"
+				android:text="@string/please_send_report"
+				android:textAppearance="@style/TextAppearance.MaterialComponents.Caption" />
+
+			<LinearLayout
+				android:layout_width="match_parent"
+				android:layout_height="wrap_content"
+				android:layout_marginTop="16dp"
+				android:gravity="center"
+				android:orientation="horizontal">
+
+				<com.google.android.material.button.MaterialButton
+					android:id="@+id/btnCrashToggleDetail"
+					style="@style/BriarButtonOutline.Positive"
+					android:layout_width="0dp"
+					android:layout_height="wrap_content"
+					android:layout_weight="1"
+					android:text="@string/pulse_crash_view_detail"
+					android:textSize="12sp" />
+
+				<com.google.android.material.button.MaterialButton
+					android:id="@+id/btnCrashCopy"
+					style="@style/BriarButtonOutline.Positive"
+					android:layout_width="0dp"
+					android:layout_height="wrap_content"
+					android:layout_marginStart="8dp"
+					android:layout_weight="1"
+					android:text="@string/pulse_crash_copy"
+					android:textSize="12sp" />
+			</LinearLayout>
+
+			<TextView
+				android:id="@+id/tvCrashDetail"
+				android:layout_width="match_parent"
+				android:layout_height="wrap_content"
+				android:layout_marginTop="12dp"
+				android:background="@color/card_background"
+				android:fontFamily="monospace"
+				android:padding="10dp"
+				android:textIsSelectable="true"
+				android:textSize="11sp"
+				android:visibility="gone" />
+
+		</LinearLayout>
 
 	</androidx.core.widget.NestedScrollView>
 
-	<Button
-		android:id="@+id/declineButton"
-		style="@style/BriarButtonFlat.Negative"
+	<LinearLayout
+		android:id="@+id/crashBottomBar"
 		android:layout_width="0dp"
 		android:layout_height="wrap_content"
-		android:text="@string/close"
-		app:layout_constraintBottom_toBottomOf="parent"
-		app:layout_constraintEnd_toStartOf="@+id/acceptButton"
-		app:layout_constraintHorizontal_weight="1"
-		app:layout_constraintStart_toStartOf="parent"
-		app:layout_constraintTop_toTopOf="@+id/acceptButton" />
-
-	<Button
-		android:id="@+id/acceptButton"
-		style="@style/BriarButtonFlat.Positive"
-		android:layout_width="0dp"
-		android:layout_height="wrap_content"
-		android:text="@string/send_report"
+		android:orientation="horizontal"
+		android:padding="10dp"
 		app:layout_constraintBottom_toBottomOf="parent"
 		app:layout_constraintEnd_toEndOf="parent"
-		app:layout_constraintHorizontal_weight="1"
-		app:layout_constraintStart_toEndOf="@+id/declineButton"
-		app:layout_constraintTop_toBottomOf="@+id/scrollView" />
+		app:layout_constraintStart_toStartOf="parent">
+
+		<com.google.android.material.button.MaterialButton
+			android:id="@+id/declineButton"
+			style="@style/BriarButtonFlat.Negative"
+			android:layout_width="0dp"
+			android:layout_height="wrap_content"
+			android:layout_weight="1"
+			android:text="@string/close" />
+
+		<com.google.android.material.button.MaterialButton
+			android:id="@+id/acceptButton"
+			style="@style/BriarButtonFlat.Positive"
+			android:layout_width="0dp"
+			android:layout_height="wrap_content"
+			android:layout_marginStart="8dp"
+			android:layout_weight="1.4"
+			android:text="@string/pulse_crash_github" />
+
+	</LinearLayout>
 
 </androidx.constraintlayout.widget.ConstraintLayout>

@@ -42,15 +42,20 @@ import org.briarproject.nullsafety.MethodsNotNullByDefault;
 import org.briarproject.nullsafety.ParametersNotNullByDefault;
 import org.pulse.mesh.browser.PulseBrowserFragment;
 import org.pulse.mesh.community.CommunityServerFragment;
+import org.pulse.mesh.net.PulseMeshCoordinator;
 import org.pulse.mesh.security.PulseAutoUnlockManager;
+import org.briarproject.briar.android.util.PermissionUtils;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
 
 import javax.inject.Inject;
 
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.ColorRes;
 import androidx.annotation.DrawableRes;
 import androidx.annotation.NonNull;
@@ -108,6 +113,7 @@ public class NavDrawerActivity extends BriarActivity implements
 			Uri.parse("briar-content://org.briarproject.briar/sign-out");
 
 	private static final String STATE_NAV_ITEM_ID = "pulse_nav_item_id";
+	private static final AtomicBoolean meshRuntimePermsPrompted = new AtomicBoolean(false);
 
 	private final List<Transport> transports = new ArrayList<>(3);
 	private final MutableLiveData<ImageView> torIcon = new MutableLiveData<>();
@@ -124,6 +130,12 @@ public class NavDrawerActivity extends BriarActivity implements
 	LifecycleManager lifecycleManager;
 	@Inject
 	PulseAutoUnlockManager autoUnlockManager;
+	@Inject
+	PulseMeshCoordinator pulseMeshCoordinator;
+
+	private final ActivityResultLauncher<String[]> meshPermLauncher =
+			registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(),
+					result -> pulseMeshCoordinator.refreshTransports());
 
 	private DrawerLayout drawerLayout;
 	private NavigationView navigation;
@@ -267,6 +279,27 @@ public class NavDrawerActivity extends BriarActivity implements
 		lockManager.checkIfLockable();
 		if (IS_DEBUG_BUILD) {
 			navDrawerViewModel.checkExpiryWarning();
+		}
+		if (android.os.Build.VERSION.SDK_INT >= 31) {
+			if (PermissionUtils.areBluetoothPermissionsGranted(this)) {
+				pulseMeshCoordinator.notifyBrambleBtPermissionsGranted();
+			} else if (meshRuntimePermsPrompted.compareAndSet(false, true)) {
+				List<String> needed = new ArrayList<>();
+				needed.add(android.Manifest.permission.BLUETOOTH_ADVERTISE);
+				needed.add(android.Manifest.permission.BLUETOOTH_CONNECT);
+				needed.add(android.Manifest.permission.BLUETOOTH_SCAN);
+				if (android.os.Build.VERSION.SDK_INT >= 33) {
+					if (!PermissionUtils.isPermissionGranted(this,
+							android.Manifest.permission.NEARBY_WIFI_DEVICES)) {
+						needed.add(android.Manifest.permission.NEARBY_WIFI_DEVICES);
+					}
+					if (!PermissionUtils.isPermissionGranted(this,
+							android.Manifest.permission.POST_NOTIFICATIONS)) {
+						needed.add(android.Manifest.permission.POST_NOTIFICATIONS);
+					}
+				}
+				meshPermLauncher.launch(needed.toArray(new String[0]));
+			}
 		}
 	}
 

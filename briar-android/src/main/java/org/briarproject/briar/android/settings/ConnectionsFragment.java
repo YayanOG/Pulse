@@ -161,6 +161,7 @@ public class ConnectionsFragment extends PreferenceFragmentCompat {
 	private void handleBtPermissionResult(Map<String, Boolean> grantedMap) {
 		if (wasGrantedBluetoothPermissions(requireActivity(), grantedMap)) {
 			enableBluetooth.setChecked(true);
+			getAndroidComponent(requireContext()).pulseMeshCoordinator().refreshTransports();
 		} else {
 			showDenialDialog(requireActivity(),
 					R.string.permission_bluetooth_title,

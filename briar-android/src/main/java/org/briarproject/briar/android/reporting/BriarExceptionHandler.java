@@ -6,6 +6,7 @@ import android.util.Log;
 
 import org.briarproject.briar.android.logging.LogEncrypter;
 import org.briarproject.nullsafety.NotNullByDefault;
+import org.pulse.mesh.diagnostics.PulseDiagnosticsStore;
 
 import java.lang.Thread.UncaughtExceptionHandler;
 
@@ -31,6 +32,11 @@ class BriarExceptionHandler implements UncaughtExceptionHandler {
 	@Override
 	public void uncaughtException(Thread t, Throwable e) {
 		if (IS_DEBUG_BUILD) Log.w("Uncaught exception", e);
+
+		try {
+			PulseDiagnosticsStore.saveCrashReport(app.getApplicationContext(), t, e);
+		} catch (Throwable ignored) {
+		}
 
 		// encrypt logs to disk before handing over to new process
 		// the intent has limited space, so we can't reliably store them there.

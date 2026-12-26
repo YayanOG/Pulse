@@ -55,7 +55,7 @@ public class PulseOpusCodec {
 	}
 
 	/**
-	 * Energy-based Voice Activity Detector with 250 ms hangover for DTX silence suppression.
+	 * Energy-based Voice Activity Detector with 300 ms hangover for DTX silence suppression.
 	 */
 	public static final class VoiceActivityDetector {
 		private final double thresholdDbfs;
@@ -69,7 +69,7 @@ public class PulseOpusCodec {
 		}
 
 		public VoiceActivityDetector() {
-			this(-42.0, 12); // 12 * 20ms = 240ms hangover
+			this(-48.0, 15); // 15 * 20ms = 300ms hangover
 		}
 
 		public static double computeRmsDbfs(short[] pcm, int len) {

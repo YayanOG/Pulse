@@ -92,6 +92,7 @@ import org.pulse.mesh.browser.PulseLocalHttpProxy;
 import org.pulse.mesh.browser.PulseProxyDiskCache;
 import org.pulse.mesh.browser.PulseShieldEngine;
 import org.pulse.mesh.community.CommunityServerManager;
+import org.pulse.mesh.diagnostics.PulseDiagnosticsStore;
 import org.pulse.mesh.net.AdGuardDnsResolver;
 import org.pulse.mesh.net.PulseBatteryManager;
 import org.pulse.mesh.net.PulseDtnManager;
@@ -267,6 +268,8 @@ public interface AndroidComponent
 	PulseProxyDiskCache pulseProxyDiskCache();
 
 	PulseVoiceSessionManager pulseVoiceSessionManager();
+
+	PulseDiagnosticsStore pulseDiagnosticsStore();
 
 	void inject(SignInReminderReceiver briarService);
 

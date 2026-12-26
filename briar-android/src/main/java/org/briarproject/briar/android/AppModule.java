@@ -132,6 +132,8 @@ public class AppModule {
 		@Inject
 		PulseMeshCoordinator pulseMeshCoordinator;
 		@Inject
+		org.pulse.mesh.voice.PulseVoiceSessionManager pulseVoiceSessionManager;
+		@Inject
 		ScreenshotSecurityManager screenshotSecurityManager;
 	}
 

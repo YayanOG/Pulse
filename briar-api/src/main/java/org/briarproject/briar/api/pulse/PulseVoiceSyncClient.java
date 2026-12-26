@@ -28,6 +28,17 @@ public interface PulseVoiceSyncClient {
 	int SIGNAL_ADMIN_UNMUTE = 10;
 	int SIGNAL_HEARTBEAT = 11;
 
+	// Full-duplex live call signaling (1:1 & group)
+	int SIGNAL_CALL_OFFER = 20;
+	int SIGNAL_CALL_RINGING = 21;
+	int SIGNAL_CALL_ANSWER = 22;
+	int SIGNAL_CALL_REJECT = 23;
+	int SIGNAL_CALL_END = 24;
+	int SIGNAL_GROUP_CALL_JOIN = 25;
+	int SIGNAL_GROUP_CALL_LEAVE = 26;
+	int SIGNAL_GROUP_CALL_BURST = 27;
+	int SIGNAL_CALL_KEEPALIVE = 28;
+
 	boolean isVoiceSupportedForContact(ContactId contactId);
 
 	void sendSignal(

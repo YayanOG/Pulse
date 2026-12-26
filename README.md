@@ -98,9 +98,17 @@ flowchart TB
 * **Cero telemetría y diagnósticos sanitizados:** Desactivado cualquier envío automático de informes de fallos hacia servidores externos (`DevReporterImpl` neutralizado); registros locales sin nombres de contacto, MACs ni IPs.
 
 ### Novedades de Pulse v1.2.1 (Android 5.0 a 17 / API 37)
-* **Estabilidad y persistencia DTN/Multimedia:** Videos y bundles DTN pendientes sobreviven reinicios con limpieza automática (`CleanupTimer`), ensamblaje en streaming de bajo consumo de RAM (incluso con fragmentos fuera de orden) y limpieza de cuerpo/metadatos ya procesados en H2.
-* **Llamadas en vivo 3+ nodos y compatibilidad Android 13–17:** Enrutamiento de voz autenticado con mezcla Opus en salas grupales, `NotificationCompat.CallStyle` con acciones reales en pantalla bloqueada, promoción segura de micrófono en primer plano y permisos runtime `POST_NOTIFICATIONS` / `ACCESS_LOCAL_NETWORK` (API 37).
-* **Seguridad de Estación Base y Privacidad:** Cortafuegos LAN estricto contra SSRF, cuotas por cliente, receptores del sistema `RECEIVER_NOT_EXPORTED`, validación canónica en el reproductor de video y purga de diagnósticos locales al cerrar sesión o activar pánico.
+* **Bluetooth puro resiliente en Android 10–17 (API 29–37):**
+  * Eliminado el bloqueo mutuo entre el escáner BLE y las sesiones Bramble (`yieldedForBrambleSync`), preservando el escáner `SCAN_MODE_BALANCED` entre cambios de `PowerTier` con reintento automático tras la ventana anti-throttle de 6.5 s.
+  * Puente directo **`Bramble-over-PulseMesh` autenticado por `AuthorId` (`__pulse_bramble_direct__`)** con `soTimeout` de 60 s, limpieza en `BluetoothConnectionLimiter` y protección contra envenenamiento de caché negativa cuando el plugin Bluetooth aún no está `ACTIVE` (no depende de `PROP_UUID` sincronizado ni de reflexión MAC).
+  * Coexistencia simétrica BLE L2CAP CoC ↔ Classic EDR RFCOMM sin degradar enlaces activos ni cerrar túneles en uso, watchdog de handshake de 12 s y `TunnelSocket.shutdownOutput()` con half-close real.
+  * Solicitud guiada de permisos de Bluetooth cercano (`BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, `BLUETOOTH_ADVERTISE`) en Android 12–17 (corrigiendo la trampa del interruptor premarcado en *Transportes*) y recepción correcta (`RECEIVER_EXPORTED`) de broadcasts del sistema emitidos por `com.android.bluetooth` (UID 1002), Wi-Fi y Wi-Fi Direct.
+* **Llamadas en vivo 1:1 / grupales 3+ nodos y Walkie-Talkie Opus:**
+  * Mezclador PCM multi-hablante (`PulsePcmMixer`) con limitador *soft-knee*, reenvío en estrella `TTL = 1 -> 0` re-cifrado por enlace (audio + señalización `JOIN`/`LEAVE`) con aislamiento estricto de llamadas 1:1 y `PulseJitterBuffer` ampliado (64 frames / 900 ms).
+  * Inmunidad al desfase de reloj offline en el respaldo Bramble (`PulseVoiceSyncClientImpl` usa la hora local de recepción), VAD afinado (`-48 dBFS` + 15 frames de calentamiento AGC), reenvío inmediato de señales al completar handshake y reintento de `SIGNAL_CALL_ANSWER`.
+* **Estabilidad, persistencia DTN/Multimedia y red offline:**
+  * Detección de Wi-Fi LAN sin salida a internet en apagones (`AndroidNetworkManager`), validación SSRF en cada salto de redirección (`PulseMultipathRouter`), persistencia de videos y bundles DTN con limpieza automática (`CleanupTimer`) y ensamblaje en streaming de bajo consumo de RAM.
+  * Compatibilidad Android 13–17 con `Notification.CallStyle` y acciones reales en pantalla bloqueada, promoción segura de micrófono en primer plano, permisos runtime `POST_NOTIFICATIONS` / `ACCESS_LOCAL_NETWORK` (API 37), validación canónica en el reproductor de video y purga de diagnósticos locales al cerrar sesión o activar pánico.
 
 ---
 

@@ -8,14 +8,16 @@ import javax.annotation.Nullable;
  * Per-speaker adaptive jitter buffer for real-time Opus voice packets.
  * Handles sequence number wraparound (0..65535), EWMA arrival jitter estimation
  * (adaptive target depth 2..6 frames = 40..120 ms), 1-packet FEC recovery, and
- * stale-frame eviction (>240 ms) to keep full-duplex calls low-latency.
+ * stale-frame eviction (>900 ms) to survive BLE L2CAP bursts and Bramble live fallback
+ * bursts while keeping low-jitter links at 40 ms playout latency.
  */
 public class PulseJitterBuffer {
 
 	public static final int FRAME_MS = 20;
 	public static final int MIN_DEPTH_FRAMES = 2;
 	public static final int MAX_DEPTH_FRAMES = 6;
-	public static final long STALE_DROP_MS = 240L;
+	public static final int DEFAULT_MAX_QUEUE_FRAMES = 64;
+	public static final long STALE_DROP_MS = 900L;
 
 	public static final class BufferedFrame {
 		public final int seq;
@@ -45,7 +47,7 @@ public class PulseJitterBuffer {
 	private boolean primed = false;
 
 	public PulseJitterBuffer() {
-		this(16, STALE_DROP_MS);
+		this(DEFAULT_MAX_QUEUE_FRAMES, STALE_DROP_MS);
 	}
 
 	public PulseJitterBuffer(int maxQueueFrames, long staleDropMs) {
@@ -61,16 +63,19 @@ public class PulseJitterBuffer {
 			}
 			return;
 		}
-		if (lastArrivalMs > 0L) {
-			long delta = nowMs - lastArrivalMs;
+		long prevArrivalMs = lastArrivalMs;
+		boolean pausedLong = prevArrivalMs > 0L && (nowMs - prevArrivalMs) > 1_200L;
+		if (prevArrivalMs > 0L && !pausedLong) {
+			long delta = nowMs - prevArrivalMs;
 			double deviation = Math.abs(delta - FRAME_MS);
 			ewmaJitterMs = ewmaJitterMs * 0.85 + deviation * 0.15;
 		}
 		lastArrivalMs = nowMs;
 
 		int seq = packet.seq & 0xFFFF;
-		if (expectedSeq == -1) {
+		if (expectedSeq == -1 || (queue.isEmpty() && pausedLong)) {
 			expectedSeq = seq;
+			primed = false;
 		} else if (!primed && seqCompare(seq, expectedSeq) < 0
 				&& Math.abs(seqDiff(seq, expectedSeq)) < 50) {
 			expectedSeq = seq;

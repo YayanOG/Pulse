@@ -22,6 +22,7 @@ import org.briarproject.bramble.api.plugin.event.ConnectionClosedEvent;
 import org.briarproject.bramble.api.plugin.event.ConnectionOpenedEvent;
 import org.briarproject.bramble.api.plugin.event.TransportActiveEvent;
 import org.briarproject.bramble.api.plugin.event.TransportInactiveEvent;
+import org.briarproject.bramble.api.plugin.event.TransportPollRequestedEvent;
 import org.briarproject.bramble.api.plugin.simplex.SimplexPlugin;
 import org.briarproject.bramble.api.properties.TransportProperties;
 import org.briarproject.bramble.api.properties.TransportPropertyManager;
@@ -119,6 +120,9 @@ class PollerImpl implements Poller, EventListener {
 			TransportInactiveEvent t = (TransportInactiveEvent) e;
 			// Cancel polling for the deactivated transport
 			cancel(t.getTransportId());
+		} else if (e instanceof TransportPollRequestedEvent) {
+			TransportPollRequestedEvent t = (TransportPollRequestedEvent) e;
+			pollNow(t.getTransportId());
 		}
 	}
 

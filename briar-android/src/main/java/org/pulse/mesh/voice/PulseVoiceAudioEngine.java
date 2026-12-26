@@ -43,6 +43,7 @@ import javax.annotation.Nullable;
 public class PulseVoiceAudioEngine {
 
 	private static final String TAG = "PulseVoiceAudio";
+	private static final int VAD_WARMUP_FRAMES = 15; // 15 * 20 ms = 300 ms AGC ramp-up
 
 	public interface PacketConsumer {
 		void onEncodedPacket(byte[] framedPacket, int codecId, int bitrateKbps, int sampleRate);
@@ -463,6 +464,7 @@ public class PulseVoiceAudioEngine {
 				short[] pcm = new short[frameSamples];
 				PulseOpusCodec.VoiceActivityDetector vad = new PulseOpusCodec.VoiceActivityDetector();
 				byte[] prevPayload = new byte[0];
+				int warmupFramesRemaining = VAD_WARMUP_FRAMES;
 
 				while (transmitting.get()) {
 					int read = 0;
@@ -480,7 +482,16 @@ public class PulseVoiceAudioEngine {
 					double db = PulseOpusCodec.VoiceActivityDetector.computeRmsDbfs(pcm, read);
 					lastInputLevelDb.set((int) Math.round(db));
 
-					boolean speech = !dtxFecEnabled || vad.isSpeechActive(pcm, read);
+					boolean speech;
+					if (warmupFramesRemaining > 0) {
+						warmupFramesRemaining--;
+						speech = true;
+						if (dtxFecEnabled) {
+							vad.isSpeechActive(pcm, read);
+						}
+					} else {
+						speech = !dtxFecEnabled || vad.isSpeechActive(pcm, read);
+					}
 					int seq = seqCounter.getAndIncrement();
 					int ts = (int) (System.currentTimeMillis() & 0x7FFFFFFF);
 					if (!speech) {

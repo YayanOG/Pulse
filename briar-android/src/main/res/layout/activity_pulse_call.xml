@@ -1,0 +1,169 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+	xmlns:app="http://schemas.android.com/apk/res-auto"
+	android:layout_width="match_parent"
+	android:layout_height="match_parent"
+	android:background="#0F172A"
+	android:gravity="center_horizontal"
+	android:orientation="vertical"
+	android:padding="24dp">
+
+	<TextView
+		android:id="@+id/tvCallModeBadge"
+		android:layout_width="wrap_content"
+		android:layout_height="wrap_content"
+		android:layout_marginTop="20dp"
+		android:background="#1E293B"
+		android:paddingLeft="14dp"
+		android:paddingTop="6dp"
+		android:paddingRight="14dp"
+		android:paddingBottom="6dp"
+		android:text="@string/pulse_live_call_title"
+		android:textColor="#84CC16"
+		android:textSize="12sp"
+		android:textStyle="bold" />
+
+	<TextView
+		android:id="@+id/tvCallTitle"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:layout_marginTop="24dp"
+		android:ellipsize="end"
+		android:gravity="center"
+		android:maxLines="2"
+		android:textColor="#FFFFFF"
+		android:textSize="26sp"
+		android:textStyle="bold" />
+
+	<TextView
+		android:id="@+id/tvCallStatus"
+		android:layout_width="wrap_content"
+		android:layout_height="wrap_content"
+		android:layout_marginTop="8dp"
+		android:textColor="#CBD5E1"
+		android:textSize="16sp" />
+
+	<TextView
+		android:id="@+id/tvCallTimer"
+		android:layout_width="wrap_content"
+		android:layout_height="wrap_content"
+		android:layout_marginTop="6dp"
+		android:fontFamily="monospace"
+		android:text="00:00"
+		android:textColor="#84CC16"
+		android:textSize="20sp"
+		android:textStyle="bold"
+		android:visibility="gone" />
+
+	<TextView
+		android:id="@+id/tvCallTransport"
+		android:layout_width="wrap_content"
+		android:layout_height="wrap_content"
+		android:layout_marginTop="12dp"
+		android:background="#1E293B"
+		android:paddingLeft="12dp"
+		android:paddingTop="5dp"
+		android:paddingRight="12dp"
+		android:paddingBottom="5dp"
+		android:textColor="#94A3B8"
+		android:textSize="12sp" />
+
+	<ScrollView
+		android:id="@+id/scrollCallParticipants"
+		android:layout_width="match_parent"
+		android:layout_height="0dp"
+		android:layout_marginTop="20dp"
+		android:layout_marginBottom="16dp"
+		android:layout_weight="1">
+
+		<LinearLayout
+			android:id="@+id/containerCallParticipants"
+			android:layout_width="match_parent"
+			android:layout_height="wrap_content"
+			android:orientation="vertical" />
+	</ScrollView>
+
+	<!-- Incoming Call Controls: Accept / Reject -->
+	<LinearLayout
+		android:id="@+id/rowIncomingCallControls"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:layout_marginBottom="20dp"
+		android:gravity="center"
+		android:orientation="horizontal"
+		android:visibility="gone">
+
+		<com.google.android.material.button.MaterialButton
+			android:id="@+id/btnCallReject"
+			style="@style/Widget.MaterialComponents.Button"
+			android:layout_width="0dp"
+			android:layout_height="56dp"
+			android:layout_marginEnd="12dp"
+			android:layout_weight="1"
+			android:backgroundTint="#DC2626"
+			android:text="@string/pulse_call_reject"
+			android:textColor="#FFFFFF"
+			app:icon="@drawable/ic_pulse_call_end"
+			app:iconTint="#FFFFFF" />
+
+		<com.google.android.material.button.MaterialButton
+			android:id="@+id/btnCallAccept"
+			style="@style/Widget.MaterialComponents.Button"
+			android:layout_width="0dp"
+			android:layout_height="56dp"
+			android:layout_marginStart="12dp"
+			android:layout_weight="1"
+			android:backgroundTint="#16A34A"
+			android:text="@string/pulse_call_accept"
+			android:textColor="#FFFFFF"
+			app:icon="@drawable/ic_pulse_call"
+			app:iconTint="#FFFFFF" />
+	</LinearLayout>
+
+	<!-- Active / Outgoing Call Controls: Mute / Speaker / Hangup -->
+	<LinearLayout
+		android:id="@+id/rowActiveCallControls"
+		android:layout_width="match_parent"
+		android:layout_height="wrap_content"
+		android:layout_marginBottom="20dp"
+		android:gravity="center"
+		android:orientation="horizontal">
+
+		<com.google.android.material.button.MaterialButton
+			android:id="@+id/btnCallMute"
+			style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+			android:layout_width="0dp"
+			android:layout_height="54dp"
+			android:layout_marginEnd="8dp"
+			android:layout_weight="1"
+			android:text="@string/pulse_voice_mute"
+			android:textColor="#FFFFFF"
+			app:strokeColor="#475569" />
+
+		<com.google.android.material.button.MaterialButton
+			android:id="@+id/btnCallSpeaker"
+			style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+			android:layout_width="0dp"
+			android:layout_height="54dp"
+			android:layout_marginStart="4dp"
+			android:layout_marginEnd="4dp"
+			android:layout_weight="1"
+			android:text="@string/pulse_voice_speaker_on"
+			android:textColor="#FFFFFF"
+			app:strokeColor="#475569" />
+
+		<com.google.android.material.button.MaterialButton
+			android:id="@+id/btnCallHangup"
+			style="@style/Widget.MaterialComponents.Button"
+			android:layout_width="0dp"
+			android:layout_height="54dp"
+			android:layout_marginStart="8dp"
+			android:layout_weight="1"
+			android:backgroundTint="#DC2626"
+			android:text="@string/pulse_call_hangup"
+			android:textColor="#FFFFFF"
+			app:icon="@drawable/ic_pulse_call_end"
+			app:iconTint="#FFFFFF" />
+	</LinearLayout>
+
+</LinearLayout>

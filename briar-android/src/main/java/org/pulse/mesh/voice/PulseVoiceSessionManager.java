@@ -77,6 +77,9 @@ public class PulseVoiceSessionManager implements EventListener, PulseMeshCoordin
 	private static final long PARTICIPANT_PRUNE_MS = 20_000L;
 	private static final int MAX_DEDUP_CACHE_ENTRIES = 512;
 	private static final long LIVE_DEDUP_WINDOW_MS = 5_000L;
+	private static final int MAX_GROUP_SIGNAL_DEDUP_ENTRIES = 256;
+	private static final long GROUP_SIGNAL_DEDUP_WINDOW_MS = 5_000L;
+	private static final long IMMEDIATE_SIGNAL_COOLDOWN_MS = 500L;
 	private static final int GROUP_STAR_RELAY_TTL = 1;
 
 	public enum CallMode {
@@ -141,6 +144,18 @@ public class PulseVoiceSessionManager implements EventListener, PulseMeshCoordin
 					return size() > MAX_DEDUP_CACHE_ENTRIES;
 				}
 			});
+	private final Map<String, Long> groupSignalDedupCache = Collections.synchronizedMap(
+			new LinkedHashMap<String, Long>(MAX_GROUP_SIGNAL_DEDUP_ENTRIES, 0.75f, true) {
+				@Override
+				protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
+					return size() > MAX_GROUP_SIGNAL_DEDUP_ENTRIES;
+				}
+			});
+	private final Object meshStatusLock = new Object();
+	private final Set<String> lastConnectedPeerIds = new HashSet<>();
+	private PulseMultipathRouter.ActiveLinkSummary lastLinkSummary =
+			PulseMultipathRouter.ActiveLinkSummary.NONE;
+	private long lastImmediateSignalMs = 0L;
 	private final ByteArrayOutputStream burstBuffer = new ByteArrayOutputStream(24_576);
 	private final Set<ContactId> burstFallbackRecipients = new LinkedHashSet<>();
 	private final ByteArrayOutputStream liveBurstBuffer = new ByteArrayOutputStream(8_192);
@@ -172,8 +187,53 @@ public class PulseVoiceSessionManager implements EventListener, PulseMeshCoordin
 	private volatile int activeBitrateKbps = 12;
 	private volatile long lastKeepaliveSentMs = 0L;
 	private volatile long lastOfferResendMs = 0L;
+	private volatile int answerResendTicksRemaining = 0;
 	private int liveTxPacketCount = 0;
-	private int liveRxPacketCount = 0;
+	private volatile int liveRxPacketCount = 0;
+
+	private final PulseMultipathRouter.StatusListener meshStatusListener =
+			this::onMeshStatusChanged;
+
+	private void onMeshStatusChanged(PulseMultipathRouter.MeshStatusSnapshot snap) {
+		try {
+			Set<String> currentVerifiedIds = new HashSet<>();
+			List<PulsePeerNode> peers = this.router.getConnectedPeers();
+			if (peers != null) {
+				for (PulsePeerNode p : peers) {
+					if (p != null && p.isConnected() && p.isIdentityVerified()) {
+						currentVerifiedIds.add(p.getPeerId());
+					}
+				}
+			}
+			boolean shouldResend = false;
+			long now = System.currentTimeMillis();
+			synchronized (meshStatusLock) {
+				boolean newPeer = false;
+				for (String id : currentVerifiedIds) {
+					if (!lastConnectedPeerIds.contains(id)) {
+						newPeer = true;
+						break;
+					}
+				}
+				PulseMultipathRouter.ActiveLinkSummary newSummary = snap != null
+						? snap.linkSummary : PulseMultipathRouter.ActiveLinkSummary.NONE;
+				boolean linkImproved = newSummary.ordinal() > lastLinkSummary.ordinal();
+				lastConnectedPeerIds.clear();
+				lastConnectedPeerIds.addAll(currentVerifiedIds);
+				lastLinkSummary = newSummary;
+				if ((newPeer || linkImproved) && callState != CallState.IDLE
+						&& (callMode == CallMode.LIVE_1TO1 || callMode == CallMode.LIVE_GROUP)
+						&& (now - lastImmediateSignalMs) >= IMMEDIATE_SIGNAL_COOLDOWN_MS) {
+					lastImmediateSignalMs = now;
+					shouldResend = true;
+				}
+			}
+			if (shouldResend && !callScheduler.isShutdown()) {
+				callScheduler.execute(this::resendActiveCallSignalImmediate);
+			}
+		} catch (Throwable ignored) {
+		}
+	}
 
 	@Inject
 	public PulseVoiceSessionManager(
@@ -202,10 +262,12 @@ public class PulseVoiceSessionManager implements EventListener, PulseMeshCoordin
 		this.privateGroupManager = privateGroupManager;
 		eventBus.addListener(this);
 		meshCoordinator.addFrameListener(this);
+		router.addStatusListener(meshStatusListener);
 		callScheduler.scheduleWithFixedDelay(this::onCallTick, 1, 1, TimeUnit.SECONDS);
 	}
 
 	public void shutdown() {
+		router.removeStatusListener(meshStatusListener);
 		callScheduler.shutdownNow();
 	}
 
@@ -292,7 +354,7 @@ public class PulseVoiceSessionManager implements EventListener, PulseMeshCoordin
 		try {
 			byte[] b = identityManager.getLocalAuthor().getId().getBytes();
 			StringBuilder sb = new StringBuilder(b.length * 2);
-			for (byte x : b) sb.append(String.format("%02x", x & 0xFF));
+			for (byte x : b) sb.append(String.format(Locale.US, "%02x", x & 0xFF));
 			return sb.toString();
 		} catch (Exception e) {
 			return "local";
@@ -534,6 +596,7 @@ public class PulseVoiceSessionManager implements EventListener, PulseMeshCoordin
 		this.callRingStartedMs = System.currentTimeMillis();
 		this.callConnectedMs = 0L;
 		this.lastOfferResendMs = this.callRingStartedMs;
+		this.answerResendTicksRemaining = 0;
 		this.batteryManager.setVoiceActive(true);
 		liveParticipants.clear();
 		String selfHex = getLocalAuthorHex();
@@ -572,6 +635,7 @@ public class PulseVoiceSessionManager implements EventListener, PulseMeshCoordin
 		this.callConnectedMs = now;
 		this.callRingStartedMs = now;
 		this.lastKeepaliveSentMs = now;
+		this.answerResendTicksRemaining = 0;
 		this.batteryManager.setVoiceActive(true);
 		liveParticipants.clear();
 		String selfHex = getLocalAuthorHex();
@@ -601,11 +665,13 @@ public class PulseVoiceSessionManager implements EventListener, PulseMeshCoordin
 		liveParticipants.putIfAbsent(selfHex,
 				new LiveParticipant(selfHex, getLocalDisplayName(), now));
 		if (callMode == CallMode.LIVE_GROUP) {
+			this.answerResendTicksRemaining = 0;
 			String payloadId = selfHex + "|" + safeLabel(getLocalDisplayName())
 					+ "||" + activeCallSessionId;
 			sendSignal(gid, activeRecipients, PulseVoiceSyncClient.SIGNAL_GROUP_CALL_JOIN,
 					payloadId, 1, "", activeCallSessionId);
 		} else {
+			this.answerResendTicksRemaining = 2;
 			String rcptHex = resolveSingleRecipientHex(activeRecipients);
 			String payloadId = selfHex + "|" + safeLabel(getLocalDisplayName())
 					+ "|" + rcptHex + "|" + activeCallSessionId;
@@ -632,7 +698,7 @@ public class PulseVoiceSessionManager implements EventListener, PulseMeshCoordin
 						payloadId, 0, rcptHex, sessionId);
 			} else if (callMode == CallMode.LIVE_GROUP) {
 				sendSignal(gid, activeRecipients, PulseVoiceSyncClient.SIGNAL_GROUP_CALL_LEAVE,
-						getLocalAuthorHex() + "|||" + sessionId, 0, "", sessionId);
+						getLocalAuthorHex() + "|||" + sessionId, 1, "", sessionId);
 			}
 		}
 		resetLiveCallState();
@@ -664,7 +730,7 @@ public class PulseVoiceSessionManager implements EventListener, PulseMeshCoordin
 						payloadId, 0, rcptHex, sessionId);
 			} else if (callMode == CallMode.LIVE_GROUP) {
 				sendSignal(gid, activeRecipients, PulseVoiceSyncClient.SIGNAL_GROUP_CALL_LEAVE,
-						getLocalAuthorHex() + "|||" + sessionId, 0, "", sessionId);
+						getLocalAuthorHex() + "|||" + sessionId, 1, "", sessionId);
 			}
 		}
 		resetLiveCallState();
@@ -685,6 +751,7 @@ public class PulseVoiceSessionManager implements EventListener, PulseMeshCoordin
 		remoteTalking = false;
 		callConnectedMs = 0L;
 		callRingStartedMs = 0L;
+		answerResendTicksRemaining = 0;
 		liveParticipants.clear();
 		synchronized (liveBurstBuffer) {
 			liveBurstBuffer.reset();
@@ -881,6 +948,17 @@ public class PulseVoiceSessionManager implements EventListener, PulseMeshCoordin
 
 			if (callState == CallState.ACTIVE && gid != null
 					&& (callMode == CallMode.LIVE_1TO1 || callMode == CallMode.LIVE_GROUP)) {
+				if (callMode == CallMode.LIVE_1TO1 && liveRxPacketCount == 0
+						&& answerResendTicksRemaining > 0) {
+					answerResendTicksRemaining--;
+					String rcptHex = resolveSingleRecipientHex(activeRecipients);
+					String payloadId = getLocalAuthorHex() + "|" + safeLabel(getLocalDisplayName())
+							+ "|" + rcptHex + "|" + activeCallSessionId;
+					byte[] answerWire = encodeMeshSignalPacket(gid.getBytes(),
+							PulseVoiceSyncClient.SIGNAL_CALL_ANSWER, payloadId, 0,
+							rcptHex, activeCallSessionId);
+					sendMeshSignalToResolvedPeers(activeRecipients, answerWire);
+				}
 				if (now - lastKeepaliveSentMs >= 4_000L) {
 					lastKeepaliveSentMs = now;
 					String rcptHex = isGroupSession ? "" : resolveSingleRecipientHex(activeRecipients);
@@ -904,6 +982,64 @@ public class PulseVoiceSessionManager implements EventListener, PulseMeshCoordin
 					audioEngine.updateBitrateAdaptive(adaptive);
 				}
 				notifyUi();
+			}
+		} catch (Throwable ignored) {
+		}
+	}
+
+	private void resendActiveCallSignalImmediate() {
+		try {
+			CallState state = callState;
+			CallMode mode = callMode;
+			GroupId gid = activeSessionGroupId;
+			if (gid == null || state == CallState.IDLE) return;
+			List<ContactId> recipients = activeRecipients;
+			if (recipients.isEmpty()) return;
+			long now = System.currentTimeMillis();
+			if (state == CallState.RINGING_OUTGOING) {
+				if (mode == CallMode.LIVE_1TO1) {
+					lastOfferResendMs = now;
+					String rcptHex = resolveSingleRecipientHex(recipients);
+					String payloadId = getLocalAuthorHex() + "|" + safeLabel(getLocalDisplayName())
+							+ "|" + rcptHex + "|" + activeCallSessionId;
+					byte[] wire = encodeMeshSignalPacket(gid.getBytes(),
+							PulseVoiceSyncClient.SIGNAL_CALL_OFFER, payloadId, 0,
+							rcptHex, activeCallSessionId);
+					sendMeshSignalToResolvedPeers(recipients, wire);
+				} else if (mode == CallMode.LIVE_GROUP) {
+					String payloadId = getLocalAuthorHex() + "|" + safeLabel(getLocalDisplayName())
+							+ "||" + activeCallSessionId;
+					byte[] wire = encodeMeshSignalPacket(gid.getBytes(),
+							PulseVoiceSyncClient.SIGNAL_GROUP_CALL_JOIN, payloadId, 1,
+							"", activeCallSessionId);
+					sendMeshSignalToResolvedPeers(recipients, wire);
+				}
+			} else if (state == CallState.ACTIVE) {
+				if (mode == CallMode.LIVE_GROUP) {
+					lastKeepaliveSentMs = now;
+					String payloadId = getLocalAuthorHex() + "|" + safeLabel(getLocalDisplayName())
+							+ "||" + activeCallSessionId;
+					byte[] wire = encodeMeshSignalPacket(gid.getBytes(),
+							PulseVoiceSyncClient.SIGNAL_GROUP_CALL_JOIN, payloadId, 1,
+							"", activeCallSessionId);
+					sendMeshSignalToResolvedPeers(recipients, wire);
+				} else if (mode == CallMode.LIVE_1TO1) {
+					lastKeepaliveSentMs = now;
+					String rcptHex = resolveSingleRecipientHex(recipients);
+					String payloadId = getLocalAuthorHex() + "|" + safeLabel(getLocalDisplayName())
+							+ "|" + rcptHex + "|" + activeCallSessionId;
+					if (liveRxPacketCount == 0 && answerResendTicksRemaining > 0) {
+						byte[] answerWire = encodeMeshSignalPacket(gid.getBytes(),
+								PulseVoiceSyncClient.SIGNAL_CALL_ANSWER, payloadId, 0,
+								rcptHex, activeCallSessionId);
+						sendMeshSignalToResolvedPeers(recipients, answerWire);
+					} else {
+						byte[] keepaliveWire = encodeMeshSignalPacket(gid.getBytes(),
+								PulseVoiceSyncClient.SIGNAL_CALL_KEEPALIVE, payloadId, 0,
+								rcptHex, activeCallSessionId);
+						sendMeshSignalToResolvedPeers(recipients, keepaliveWire);
+					}
+				}
 			}
 		} catch (Throwable ignored) {
 		}
@@ -1015,7 +1151,8 @@ public class PulseVoiceSessionManager implements EventListener, PulseMeshCoordin
 				safeLogI("RX SIGNAL via mesh peer=" + peer.getPeerId() + " type=" + signalType);
 			}
 			handleVoiceSignal(new GroupId(gidBytes), signalType, targetHex, extra, null,
-					peer.getVerifiedAuthorHex(), explicitRecipientHex, explicitSessionId);
+					peer.getVerifiedAuthorHex(), peer.getPeerId(),
+					explicitRecipientHex, explicitSessionId);
 		} catch (Exception e) {
 			safeLogW("Malformed FRAME_VOICE_SIGNAL: " + e.getMessage());
 		}
@@ -1140,6 +1277,7 @@ public class PulseVoiceSessionManager implements EventListener, PulseMeshCoordin
 			}
 			if (callMode == CallMode.LIVE_1TO1 || callMode == CallMode.LIVE_GROUP) {
 				liveRxPacketCount++;
+				answerResendTicksRemaining = 0;
 				if (liveRxPacketCount == 1 || (liveRxPacketCount % 50) == 0) {
 					safeLogI("RX FRAME_VOICE_OPUS_LIVE #" + liveRxPacketCount
 							+ " from=" + senderAuthorHex.substring(0, Math.min(8, senderAuthorHex.length()))
@@ -1197,7 +1335,7 @@ public class PulseVoiceSessionManager implements EventListener, PulseMeshCoordin
 			if (ve.getKind() == PulseVoiceEvent.KIND_SIGNAL) {
 				handleVoiceSignal(ve.getSessionGroupId(), ve.getSignalType(),
 						ve.getTargetAuthorIdHex(), ve.getExtraInt(),
-						ve.getSenderContactId(), null, "", "");
+						ve.getSenderContactId(), null, null, "", "");
 			} else if (ve.getKind() == PulseVoiceEvent.KIND_VOICE_BURST) {
 				String senderHex = resolveAuthorHexFromContact(ve.getSenderContactId());
 				boolean authorized = isAuthorizedOneToOneSession(ve.getSenderContactId(), ve.getSessionGroupId())
@@ -1245,6 +1383,7 @@ public class PulseVoiceSessionManager implements EventListener, PulseMeshCoordin
 
 	private void handleVoiceSignal(GroupId gid, int signalType, String rawTarget, int extra,
 			@Nullable ContactId senderContactId, @Nullable String verifiedPeerAuthorHex,
+			@Nullable String senderPeerId,
 			String explicitRecipientHex, String explicitCallSessionId) {
 		long now = System.currentTimeMillis();
 		String[] parts = splitSignalFields(rawTarget);
@@ -1378,24 +1517,41 @@ public class PulseVoiceSessionManager implements EventListener, PulseMeshCoordin
 			}
 			return;
 		} else if (signalType == PulseVoiceSyncClient.SIGNAL_GROUP_CALL_JOIN) {
+			String originActorHex = verifiedActorHex;
+			if (verifiedPeerAuthorHex != null && !targetField.isEmpty()
+					&& !targetField.equalsIgnoreCase(verifiedPeerAuthorHex)) {
+				// Relayed group join: only accept when extra == 0 AND both relayer & origin are members
+				if (extra != 0 || !isAuthorizedGroupSession(gid, targetField)) {
+					return;
+				}
+				originActorHex = targetField;
+			}
+			if (originActorHex.equalsIgnoreCase(getLocalAuthorHex())) {
+				return;
+			}
+			if (!callSessionId.isEmpty() && endedCallSessionIds.containsKey(callSessionId)) {
+				return;
+			}
 			remoteActiveGroupCalls.put(toHex(gid.getBytes()), now);
 			String name = !senderName.isEmpty()
-					? senderName : resolveContactName(verifiedActorHex);
+					? senderName : resolveContactName(originActorHex);
 			List<ContactId> allMembers = resolveGroupMemberRecipients(gid);
 			if (senderContact != null && !allMembers.contains(senderContact.getId())) {
 				allMembers.add(senderContact.getId());
+			}
+			// 3-node star-topology signaling relay (TTL: extra == 1 -> 0)
+			if (verifiedPeerAuthorHex != null && extra == 1) {
+				relayGroupSignalOneHop(gid, signalType, originActorHex, name,
+						callSessionId, verifiedPeerAuthorHex, senderPeerId, allMembers, now);
 			}
 			if (gid.equals(activeSessionGroupId) && callMode == CallMode.LIVE_GROUP) {
 				Set<ContactId> merged = new LinkedHashSet<>(activeRecipients);
 				merged.addAll(allMembers);
 				this.activeRecipients = new ArrayList<>(merged);
-				liveParticipants.put(verifiedActorHex,
-						new LiveParticipant(verifiedActorHex, name, now));
+				liveParticipants.put(originActorHex,
+						new LiveParticipant(originActorHex, name, now));
 				notifyUi();
 			} else if (!isLiveCallInProgress()) {
-				if (!callSessionId.isEmpty() && endedCallSessionIds.containsKey(callSessionId)) {
-					return;
-				}
 				if (callMode == CallMode.WALKIE_TALKIE) {
 					endSession();
 				}
@@ -1412,16 +1568,34 @@ public class PulseVoiceSessionManager implements EventListener, PulseMeshCoordin
 				liveParticipants.clear();
 				String selfHex = getLocalAuthorHex();
 				liveParticipants.put(selfHex, new LiveParticipant(selfHex, getLocalDisplayName(), now));
-				liveParticipants.put(verifiedActorHex,
-						new LiveParticipant(verifiedActorHex, name, now));
+				liveParticipants.put(originActorHex,
+						new LiveParticipant(originActorHex, name, now));
 				showIncomingCallNotification(name, true);
 				launchCallActivity();
 				notifyUi();
 			}
 			return;
 		} else if (signalType == PulseVoiceSyncClient.SIGNAL_GROUP_CALL_LEAVE) {
+			String originActorHex = verifiedActorHex;
+			if (verifiedPeerAuthorHex != null && !targetField.isEmpty()
+					&& !targetField.equalsIgnoreCase(verifiedPeerAuthorHex)) {
+				// Relayed group leave: only accept when extra == 0 AND both relayer & origin are members
+				if (extra != 0 || !isAuthorizedGroupSession(gid, targetField)) {
+					return;
+				}
+				originActorHex = targetField;
+			}
+			if (originActorHex.equalsIgnoreCase(getLocalAuthorHex())) {
+				return;
+			}
+			// 3-node star-topology signaling relay (TTL: extra == 1 -> 0)
+			if (verifiedPeerAuthorHex != null && extra == 1) {
+				List<ContactId> allMembers = resolveGroupMemberRecipients(gid);
+				relayGroupSignalOneHop(gid, signalType, originActorHex, senderName,
+						callSessionId, verifiedPeerAuthorHex, senderPeerId, allMembers, now);
+			}
 			if (gid.equals(activeSessionGroupId) && callMode == CallMode.LIVE_GROUP) {
-				liveParticipants.remove(verifiedActorHex);
+				liveParticipants.remove(originActorHex);
 				notifyUi();
 			}
 			return;
@@ -1509,9 +1683,52 @@ public class PulseVoiceSessionManager implements EventListener, PulseMeshCoordin
 			}
 			String sp = ctrl.getCurrentSpeakerName();
 			activeSpeakerLabel = sp == null ? "" : sp;
-			remoteTalking = sp != null && !getLocalAuthorHex().equals(ctrl.getCurrentSpeakerId());
+			remoteTalking = sp != null && !getLocalAuthorHex().equalsIgnoreCase(ctrl.getCurrentSpeakerId());
 		}
 		notifyUi();
+	}
+
+	private void relayGroupSignalOneHop(GroupId gid, int signalType,
+			String originActorHex, String senderName, String callSessionId,
+			String relayingPeerAuthorHex, @Nullable String senderPeerId,
+			Collection<ContactId> allMembers, long now) {
+		String gidHex = toHex(gid.getBytes());
+		String dedupKey = gidHex + ":" + signalType + ":"
+				+ originActorHex.toLowerCase(Locale.US) + ":" + callSessionId;
+		synchronized (groupSignalDedupCache) {
+			Long prev = groupSignalDedupCache.get(dedupKey);
+			if (prev != null && (now - prev) < GROUP_SIGNAL_DEDUP_WINDOW_MS) {
+				return;
+			}
+			groupSignalDedupCache.put(dedupKey, now);
+		}
+		String relayTarget = originActorHex + "|" + safeLabel(senderName)
+				+ "||" + callSessionId;
+		byte[] relayWire = encodeMeshSignalPacket(
+				gid.getBytes(), signalType, relayTarget, 0, "", callSessionId);
+		Map<ContactId, PulsePeerNode> targetPeers = resolveMeshPeersForRecipients(allMembers);
+		Set<String> relayedPeerIds = new HashSet<>();
+		if (senderPeerId != null && !senderPeerId.isEmpty()) {
+			relayedPeerIds.add(senderPeerId);
+		}
+		int relayedCount = 0;
+		for (PulsePeerNode targetPeer : targetPeers.values()) {
+			if (targetPeer == null || !targetPeer.isConnected()) continue;
+			if (!relayedPeerIds.add(targetPeer.getPeerId())) continue;
+			String targetHex = targetPeer.getVerifiedAuthorHex();
+			if (targetHex.equalsIgnoreCase(relayingPeerAuthorHex)
+					|| targetHex.equalsIgnoreCase(originActorHex)) {
+				continue;
+			}
+			if (targetPeer.sendFrameSafe(PulseTunnelProtocol.FRAME_VOICE_SIGNAL, 0, relayWire)) {
+				relayedCount++;
+			}
+		}
+		if (relayedCount > 0) {
+			safeLogI("Relayed group signal type=" + signalType
+					+ " origin=" + originActorHex.substring(0, Math.min(8, originActorHex.length()))
+					+ " toPeers=" + relayedCount);
+		}
 	}
 
 	private void launchCallActivity() {

@@ -24,6 +24,9 @@ public interface BluetoothPlugin extends DuplexPlugin {
 
 	void registerKnownPeerAddress(String address);
 
+	default void setPeerAddressMeshManaged(String address, boolean active) {
+	}
+
 	interface MeshBridgeConnector {
 		@Nullable
 		DuplexTransportConnection openBridgeConnection(String uuid);
@@ -34,5 +37,18 @@ public interface BluetoothPlugin extends DuplexPlugin {
 	@Nullable
 	String getContactConnectionsUuid();
 
+	boolean canAcceptBridgeConnection(String uuid);
+
+	@Nullable
+	default String getBridgeRejectionReason(String uuid) {
+		return canAcceptBridgeConnection(uuid)
+				? null : "No matching local Bramble UUID";
+	}
+
 	boolean acceptBridgeConnection(String uuid, DuplexTransportConnection conn);
+
+	default void onBridgeConnectionClosed(DuplexTransportConnection conn) {
+	}
+
+	void onMeshPeerAvailable();
 }

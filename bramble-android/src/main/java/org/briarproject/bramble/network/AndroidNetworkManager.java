@@ -84,6 +84,8 @@ class AndroidNetworkManager implements NetworkManager, Service {
 	private volatile BroadcastReceiver networkStateReceiver = null;
 	@Nullable
 	private volatile ConnectivityManager.NetworkCallback wifiNetworkCallback = null;
+	@Nullable
+	private volatile ConnectivityManager.NetworkCallback defaultNetworkCallback = null;
 
 	@Inject
 	AndroidNetworkManager(TaskScheduler scheduler, EventBus eventBus,
@@ -108,22 +110,61 @@ class AndroidNetworkManager implements NetworkManager, Service {
 		filter.addAction(WIFI_AP_STATE_CHANGED_ACTION);
 		filter.addAction(WIFI_P2P_THIS_DEVICE_CHANGED_ACTION);
 		if (SDK_INT >= 23) filter.addAction(ACTION_DEVICE_IDLE_MODE_CHANGED);
-		registerReceiver(app, networkStateReceiver, filter, false);
+		// Connectivity / Wi-Fi AP / P2P system broadcasts require RECEIVER_EXPORTED on Android 13-17
+		registerReceiver(app, networkStateReceiver, filter, true);
 		if (SDK_INT >= 24) {
 			registerWifiNetworkCallback();
+			registerDefaultNetworkCallback();
 		}
 	}
 
 	@Override
 	public void stopService() {
-		if (networkStateReceiver != null)
-			app.unregisterReceiver(networkStateReceiver);
+		if (networkStateReceiver != null) {
+			try {
+				app.unregisterReceiver(networkStateReceiver);
+			} catch (IllegalArgumentException ignored) {
+			}
+			networkStateReceiver = null;
+		}
 		if (SDK_INT >= 24 && wifiNetworkCallback != null) {
 			try {
 				connectivityManager.unregisterNetworkCallback(wifiNetworkCallback);
 			} catch (Exception ignored) {
 			}
 			wifiNetworkCallback = null;
+		}
+		if (SDK_INT >= 24 && defaultNetworkCallback != null) {
+			try {
+				connectivityManager.unregisterNetworkCallback(defaultNetworkCallback);
+			} catch (Exception ignored) {
+			}
+			defaultNetworkCallback = null;
+		}
+	}
+
+	@TargetApi(24)
+	private void registerDefaultNetworkCallback() {
+		try {
+			defaultNetworkCallback = new ConnectivityManager.NetworkCallback() {
+				@Override
+				public void onAvailable(Network network) {
+					scheduleConnectionStatusUpdate(1, SECONDS);
+				}
+
+				@Override
+				public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+					scheduleConnectionStatusUpdate(1, SECONDS);
+				}
+
+				@Override
+				public void onLost(Network network) {
+					scheduleConnectionStatusUpdate(1, SECONDS);
+				}
+			};
+			connectivityManager.registerDefaultNetworkCallback(defaultNetworkCallback);
+		} catch (Exception e) {
+			logException(LOG, WARNING, e);
 		}
 	}
 
@@ -159,36 +200,59 @@ class AndroidNetworkManager implements NetworkManager, Service {
 	public NetworkStatus getNetworkStatus() {
 		// https://issuetracker.google.com/issues/175055271
 		try {
+			if (SDK_INT >= 23) {
+				boolean activeConnected = false;
+				boolean hasWifi = false;
+				Network active = connectivityManager.getActiveNetwork();
+				if (active != null) {
+					NetworkCapabilities activeCaps =
+							connectivityManager.getNetworkCapabilities(active);
+					if (activeCaps != null) {
+						activeConnected = activeCaps.hasCapability(
+								NetworkCapabilities.NET_CAPABILITY_INTERNET);
+						hasWifi = activeCaps.hasTransport(
+								NetworkCapabilities.TRANSPORT_WIFI);
+					}
+				}
+				// Preserve Briar offline Wi-Fi LAN semantics during internet blackouts:
+				// a local Wi-Fi router without WAN internet still reports wifi=true.
+				if (!hasWifi) {
+					for (Network net : connectivityManager.getAllNetworks()) {
+						NetworkCapabilities caps =
+								connectivityManager.getNetworkCapabilities(net);
+						if (caps != null
+								&& caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+							hasWifi = true;
+							break;
+						}
+					}
+				}
+				boolean connected = activeConnected || hasWifi;
+				boolean ipv6Only = activeConnected && isActiveNetworkIpv6Only();
+				return new NetworkStatus(connected, hasWifi, ipv6Only);
+			}
 			NetworkInfo net = connectivityManager.getActiveNetworkInfo();
 			boolean connected = net != null && net.isConnected();
-			// Research into Android's behavior to check network connectivity
-			// (https://code.briarproject.org/briar/public-mesh-research/-/issues/19)
-			// has shown that NetworkInfo#isConnected() returns true if the device
-			// is connected to any Wifi, independent of whether any specific IP
-			// address can be reached using it or any domain names can be resolved.
 			boolean wifi = false, ipv6Only = false;
 			if (connected) {
 				wifi = net.getType() == TYPE_WIFI;
-				if (SDK_INT >= 23) ipv6Only = isActiveNetworkIpv6Only();
-				else ipv6Only = areAllAvailableNetworksIpv6Only();
+				ipv6Only = areAllAvailableNetworksIpv6Only();
 			}
 			return new NetworkStatus(connected, wifi, ipv6Only);
 		} catch (SecurityException e) {
 			logException(LOG, WARNING, e);
-			// Without the ConnectivityManager we can't detect whether we have
-			// internet access. Assume we do, which is probably less harmful
-			// than assuming we don't. Likewise, assume the connection is
-			// IPv6-only. Fall back to the WifiManager to detect whether we
-			// have a wifi connection.
 			LOG.info("ConnectivityManager is broken, guessing connectivity");
 			boolean connected = true, wifi = false, ipv6Only = true;
 			WifiManager wm = (WifiManager) app.getSystemService(WIFI_SERVICE);
 			if (wm != null) {
-				WifiInfo info = wm.getConnectionInfo();
-				if (info != null && info.getIpAddress() != 0) {
-					LOG.info("Connected to wifi");
-					wifi = true;
-					ipv6Only = false;
+				try {
+					WifiInfo info = wm.getConnectionInfo();
+					if (info != null && info.getIpAddress() != 0) {
+						LOG.info("Connected to wifi");
+						wifi = true;
+						ipv6Only = false;
+					}
+				} catch (SecurityException ignored) {
 				}
 			}
 			return new NetworkStatus(connected, wifi, ipv6Only);

@@ -62,7 +62,7 @@ public class PulseGroupFloorController {
 	}
 
 	public synchronized boolean isAdmin(String authorId) {
-		return creatorAuthorId.equals(authorId);
+		return authorId != null && creatorAuthorId.equalsIgnoreCase(authorId);
 	}
 
 	public synchronized boolean isLocalAdmin() {

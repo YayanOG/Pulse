@@ -118,15 +118,15 @@
 
 	<string-array name="pulse_bt_concurrency_entries">
 		<item>2 streams</item>
-		<item>3 streams (Recommended)</item>
 		<item>4 streams</item>
-		<item>6 streams</item>
+		<item>5 streams (Recommended)</item>
+		<item>8 streams</item>
 	</string-array>
 	<string-array name="pulse_bt_concurrency_values">
 		<item>2</item>
-		<item>3</item>
 		<item>4</item>
-		<item>6</item>
+		<item>5</item>
+		<item>8</item>
 	</string-array>
 
 	<string-array name="pulse_cache_size_entries">
@@ -146,11 +146,13 @@
 		<item>8 kbps (Ultra-saver)</item>
 		<item>12 kbps (Balanced)</item>
 		<item>16 kbps (High clarity)</item>
+		<item>24 kbps (VoIP HD)</item>
 	</string-array>
 	<string-array name="pulse_opus_bitrate_values">
 		<item>8</item>
 		<item>12</item>
 		<item>16</item>
+		<item>24</item>
 	</string-array>
 
 	<string-array name="pulse_video_profile_entries">

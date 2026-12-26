@@ -238,6 +238,13 @@ public class ConversationActivity extends BriarActivity
 			registerForActivityResult(new GetMultipleMediaAdvanced(),
 					this::onMediaChosen);
 	private boolean pendingLiveCallAfterMic = false;
+	private boolean btMeshPermsRequested = false;
+	private final ActivityResultLauncher<String[]> btMeshPermLauncher =
+			registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(),
+					map -> {
+						pulseMeshCoordinator.refreshTransports();
+						pulseMeshCoordinator.wakeMeshAndBridgeForMessaging();
+					});
 	private final ActivityResultLauncher<String> micPermissionLauncher =
 			registerForActivityResult(new ActivityResultContracts.RequestPermission(),
 					granted -> {
@@ -930,7 +937,22 @@ public class ConversationActivity extends BriarActivity
 		});
 	}
 
+	private void ensureBluetoothMeshPermissionsRequested() {
+		if (android.os.Build.VERSION.SDK_INT >= 31
+				&& !btMeshPermsRequested
+				&& !org.briarproject.briar.android.util.PermissionUtils
+						.areBluetoothPermissionsGranted(this)) {
+			btMeshPermsRequested = true;
+			btMeshPermLauncher.launch(new String[] {
+					Manifest.permission.BLUETOOTH_ADVERTISE,
+					Manifest.permission.BLUETOOTH_CONNECT,
+					Manifest.permission.BLUETOOTH_SCAN
+			});
+		}
+	}
+
 	private void requestOneToOneLiveCall() {
+		ensureBluetoothMeshPermissionsRequested();
 		if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
 				!= PackageManager.PERMISSION_GRANTED) {
 			pendingLiveCallAfterMic = true;
@@ -968,6 +990,7 @@ public class ConversationActivity extends BriarActivity
 			closeWalkieTalkiePanel();
 			return;
 		}
+		ensureBluetoothMeshPermissionsRequested();
 		if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
 				!= PackageManager.PERMISSION_GRANTED) {
 			micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO);
@@ -1174,6 +1197,7 @@ public class ConversationActivity extends BriarActivity
 			long expectedAutoDeleteTimer) {
 		if (isNullOrEmpty(text) && attachmentHeaders.isEmpty())
 			throw new AssertionError();
+		ensureBluetoothMeshPermissionsRequested();
 		pulseMeshCoordinator.wakeMeshAndBridgeForMessaging();
 		return viewModel
 				.sendMessage(text, attachmentHeaders, expectedAutoDeleteTimer);

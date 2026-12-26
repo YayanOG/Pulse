@@ -231,12 +231,13 @@ public class PulseVoiceSyncClientImpl implements PulseVoiceSyncClient, OpenDatab
 			BdfList list = clientHelper.toList(m);
 			ContactId sender = clientHelper.getContactId(txn, m.getGroupId());
 			GroupId sessionGroupId = new GroupId(list.getRaw(1));
+			long receivedAt = clock.currentTimeMillis();
 			if (type == TYPE_SIGNAL) {
 				int signalType = list.getInt(2);
 				String targetHex = list.getString(3);
 				int extra = list.getInt(4);
 				eventBus.broadcast(PulseVoiceEvent.signal(
-						sender, sessionGroupId, signalType, targetHex, extra, m.getTimestamp()));
+						sender, sessionGroupId, signalType, targetHex, extra, receivedAt));
 			} else if (type == TYPE_VOICE_BURST) {
 				int codecId = list.getInt(2);
 				int bitrate = list.getInt(3);
@@ -245,7 +246,7 @@ public class PulseVoiceSyncClientImpl implements PulseVoiceSyncClient, OpenDatab
 				byte[] payload = list.getRaw(6);
 				eventBus.broadcast(PulseVoiceEvent.burst(
 						sender, sessionGroupId, codecId, bitrate, sampleRate,
-						durationMs, payload, m.getTimestamp()));
+						durationMs, payload, receivedAt));
 			}
 		} catch (FormatException e) {
 			throw new InvalidMessageException(e);

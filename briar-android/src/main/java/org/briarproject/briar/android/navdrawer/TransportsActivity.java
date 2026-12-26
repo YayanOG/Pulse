@@ -220,12 +220,10 @@ public class TransportsActivity extends BriarActivity {
 	}
 
 	private void onClicked(TransportId transportId, boolean enable) {
-		if (transportId.equals(BluetoothConstants.ID) && enable
+		if (transportId.equals(BluetoothConstants.ID)
 				&& SDK_INT >= 31 && !areBluetoothPermissionsGranted(this)) {
-			// If we already have the local network permission then we don't
-			// need to show the rationale for the Bluetooth permissions: they
-			// should be granted automatically when requested as they belong
-			// to the same permission group
+			// Always prompt for Nearby Bluetooth permissions even when the switch was pre-checked
+			// under DEFAULT_PREF_PLUGIN_ENABLE=true while the plugin remained DISABLED.
 			if (shouldShowRequestPermissionRationale(BLUETOOTH_CONNECT) &&
 					!isPermissionGranted(this, ACCESS_LOCAL_NETWORK)) {
 				showRationale(this, R.string.permission_bluetooth_title,
@@ -234,13 +232,9 @@ public class TransportsActivity extends BriarActivity {
 			} else {
 				requestBtPermissions();
 			}
-		} else if (transportId.equals(LanTcpConstants.ID) && enable
+		} else if (transportId.equals(LanTcpConstants.ID)
 				&& SDK_INT >= 37 &&
 				!isPermissionGranted(this, ACCESS_LOCAL_NETWORK)) {
-			// If we already have the Bluetooth permissions then we don't need
-			// to show the rationale for the local network permission: it
-			// should be granted automatically when requested as it belongs
-			// to the same permission group
 			if (shouldShowRequestPermissionRationale(ACCESS_LOCAL_NETWORK) &&
 					!areBluetoothPermissionsGranted(this)) {
 				showRationale(this, R.string.permission_network_title,
@@ -361,7 +355,13 @@ public class TransportsActivity extends BriarActivity {
 			transportsAdapter.notifyDataSetChanged();
 		});
 		viewModel.getPluginEnabledSetting(id).observe(this, enabled -> {
-			transport.isSwitchChecked = enabled;
+			boolean effective = enabled;
+			if (id.equals(BluetoothConstants.ID) && SDK_INT >= 31) {
+				effective = enabled && areBluetoothPermissionsGranted(this);
+			} else if (id.equals(LanTcpConstants.ID) && SDK_INT >= 37) {
+				effective = enabled && isPermissionGranted(this, ACCESS_LOCAL_NETWORK);
+			}
+			transport.isSwitchChecked = effective;
 			transportsAdapter.notifyDataSetChanged();
 		});
 		return transport;
@@ -376,6 +376,8 @@ public class TransportsActivity extends BriarActivity {
 	private void handleBtPermissionResult(Map<String, Boolean> grantedMap) {
 		if (wasGrantedBluetoothPermissions(this, grantedMap)) {
 			viewModel.enableTransport(BluetoothConstants.ID, true);
+			org.briarproject.briar.android.AppModule.getAndroidComponent(this)
+					.pulseMeshCoordinator().refreshTransports();
 		} else {
 			// update adapter to reflect the "off" toggle state after denying
 			transportsAdapter.notifyDataSetChanged();
@@ -396,6 +398,8 @@ public class TransportsActivity extends BriarActivity {
 	private void handleWifiPermissionResult(Boolean granted) {
 		if (granted) {
 			viewModel.enableTransport(LanTcpConstants.ID, true);
+			org.briarproject.briar.android.AppModule.getAndroidComponent(this)
+					.pulseMeshCoordinator().refreshTransports();
 		} else {
 			// update adapter to reflect the "off" toggle state after denying
 			transportsAdapter.notifyDataSetChanged();

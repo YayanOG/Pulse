@@ -37,3 +37,9 @@ captures
 *.iml
 projectFilesBackup/
 adb_tmp/
+
+# Graphify & local audit/diagnostic artifacts
+graphify-out/
+.graphifyignore
+AUDITORIA_PULSE.md
+*.log
